@@ -811,7 +811,8 @@ pydenstat/
   tests/                  # pytest
   examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
                           # custom_sequence.py, custom_recipe.py
-  README.md
+  README.md               # user documentation
+  CHANGELOG.md
   LICENSE                 # MIT
 ```
 - `ruff` (lint + format), `mypy --strict` on `src/`, `pytest` with coverage ≥ 85 %.

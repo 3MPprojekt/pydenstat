@@ -2,8 +2,27 @@
 
 Open-source (MIT) Python driver for the **DenStat** isolated potentiostat/galvanostat.
 
-> **Status: early development.** No hardware has been tested yet; everything runs against
-> the built-in simulator. See [SPEC.md](SPEC.md) for the design and milestones.
+> **Status: alpha.** The driver has only been tested with its built-in simulator, not with
+> real hardware yet. The API may still change.
+
+- Techniques: OCP, CA, CP, LSV, CV, DPV, SWV, NPV, CCD, PAD and EIS
+- Your own waveforms from segments, loops and stop conditions
+- Live data as NumPy arrays, results saved as CSV and JSON
+- Digital and analog I/O, trigger and multiplexer
+- A simulator with several cell models, so you can try everything without a device
+
+## Installation
+
+Python 3.10 or newer is required.
+
+```sh
+pip install pydenstat            # add [pandas] for Result.to_dataframe()
+```
+
+On Linux, your user needs access to the serial port, which usually means membership in the
+group `dialout`.
+
+## First measurement
 
 ```python
 import denstat
@@ -12,8 +31,154 @@ cell = denstat.sim.RedoxCouple(E0=0.2)
 with denstat.connect(simulate=denstat.SimConfig(cell=cell)) as dev:
     result = dev.run_blocking(denstat.CV(-0.2, 0.6, -0.2, scan_rate=0.1, n_cycles=2))
 
-result.save("cv")  # cv.csv and cv.json
+print(result.reason, result.data["E"], result.data["I"])
+result.save("cv")                     # cv.csv and cv.json
+result = denstat.Result.load("cv")
 ```
+
+With a real device, use `denstat.connect()` for the first one found, or
+`denstat.connect("COM3")`. `denstat.list_devices()` shows what is connected.
+
+**Conventions:** SI units everywhere (V, A, s, Hz, Ω, C). Anodic current is positive.
+Potentials are WE vs RE. AC amplitudes are peak values.
+
+## Techniques
+
+| Class | Technique | Parameters |
+|---|---|---|
+| `OCP` | Open-circuit potential | `t_run, t_interval=0.1` |
+| `CA` | Chronoamperometry | `steps=[(E, t), …], t_interval=0.01` |
+| `CP` | Chronopotentiometry | `steps=[(I, t), …], t_interval=0.01, E_limits=(-5, 5)` |
+| `LSV` | Linear sweep voltammetry | `E_begin, E_end, scan_rate, E_step=0.001` |
+| `CV` | Cyclic voltammetry | `E_begin, E_vertex1, E_vertex2, scan_rate, E_step=0.001, n_cycles=1, E_end=None` |
+| `DPV` | Differential pulse voltammetry | `E_begin, E_end, E_step, E_pulse, t_pulse, scan_rate` |
+| `SWV` | Square-wave voltammetry | `E_begin, E_end, E_step, amplitude, frequency` |
+| `NPV` | Normal pulse voltammetry | `E_base, E_begin, E_end, E_step, t_pulse, t_period` |
+| `CCD` | Galvanostatic charge–discharge | `I_charge, I_discharge, E_max, E_min, n_cycles=1, t_rest=0, t_interval=0.1` |
+| `PAD` | Pulsed amperometric detection | `steps=[(E, t, sample), …], n_repeats=1` |
+| `EIS` | Impedance spectroscopy | `E_dc, amplitude, f_start, f_end, points_per_decade=10, min_cycles=3, min_t_per_point=0, t_equilibrate=0` |
+
+All of them also accept these options:
+
+| Option | Meaning |
+|---|---|
+| `current_range` | `"auto"` or an index into `dev.info.current_ranges`; 0 is the largest. CP and CCD need a fixed one |
+| `auto_range_min` | most sensitive range that `"auto"` may use |
+| `bandwidth` | `"auto"` or an index; 0 is the slowest |
+| `cell_off_at_end` | `True` by default |
+| `trigger` | `{"wait_in": True}` starts on a trigger, `{"pulse_out": True}` sends one at the start |
+| `mux_channel` | multiplexer channel to use |
+| `pretreatment` | `[(E, t), …]` applied first, without recording (not for EIS) |
+| `equilibration_t` | time to hold the first value before recording (not for OCP and EIS) |
+
+`method.estimate(dev.info)` returns the expected duration and number of points.
+Parameters outside the limits of the device raise `denstat.ParameterError` before anything is
+sent.
+
+`CCD` has no time limit: a cell that never reaches `E_max` or `E_min` keeps the run going until
+you abort it.
+
+## Running methods
+
+```python
+import denstat
+
+method = denstat.CA([(0.0, 1), (0.5, 2)])
+with denstat.connect(simulate=True) as dev:
+    # 1. Wait for the result
+    result = dev.run_blocking(method)
+
+    # 2. Use the data while it arrives
+    for chunk in dev.run(method):
+        if chunk.columns:
+            print(chunk.columns["t"][-1], chunk.columns["I"][-1])
+    result = dev.last_result
+
+    # 3. Run in the background
+    handle = dev.start(method)
+    print(dev.status())
+    result = handle.result(timeout=10)  # or handle.abort()
+```
+
+Check `result.reason`: it is `"completed"`, `"aborted"`, `"error"` or `"disconnected"`.
+`result.events` lists what happened during the run, such as range changes, overloads and lost
+data.
+
+The cell can also be controlled by hand:
+
+```python
+import denstat
+
+with denstat.connect(simulate=True) as dev:
+    dev.set_potential(0.3)
+    dev.cell(True)
+    print(dev.read(n_avg=10).I)
+    dev.cell(False)
+```
+
+## Safety
+
+- Ctrl+C, an exception or leaving a `dev.run()` loop aborts the run and switches the cell off.
+- Use `with denstat.connect(...)`, which switches the cell off at the end in any case.
+- A run from `dev.start()` continues in the background. An exception in your own code does not
+  stop it until the `with` block ends.
+- The device is required to switch the cell off by itself if it does not hear from the computer
+  for 3 s.
+- **Digital and analog outputs are not reset** after a run, an abort or a lost connection. Do
+  not rely on them to make equipment such as valves or heaters safe.
+
+## Your own waveforms
+
+```python
+import denstat
+from denstat.sequence import Sequence, hold, loop, ramp, sample, stop
+
+method = Sequence(
+    [
+        hold(0.0, 5, record=False),
+        loop(10, [
+            ramp(None, 0.8, rate=0.1, step=0.001, sample=sample(per_step="end")),
+            hold(0.8, 2, stop=[stop("I", ">", 1e-3, "end")]),
+            ramp(None, 0.0, rate=0.1, step=0.001),
+        ]),
+    ],
+    columns=["t", "E", "I", "segment", "loop"],
+)
+with denstat.connect(simulate=True) as dev:
+    result = dev.run_blocking(method)
+```
+
+Segments: `hold`, `ramp`, `pulse_train`, `square_train`, `ocp`, `set_range`, `set_io` and
+`wait_trigger`. To turn a waveform into a reusable technique, see
+[examples/custom_recipe.py](examples/custom_recipe.py).
+
+## Auxiliary I/O
+
+```python
+import denstat
+
+with denstat.connect(simulate=denstat.SimConfig(mux_channels=8)) as dev:
+    dev.io.dout = [True, None, None, False]  # None leaves an output unchanged
+    dev.io.aout = 2.5
+    print(dev.io.din)
+    dev.io.mux_select(3)                     # None disconnects all channels
+```
+
+All channels of a multiplexer are disconnected after power-up.
+
+## Examples
+
+| File | Content |
+|---|---|
+| [cv.py](examples/cv.py) | cyclic voltammetry, saving |
+| [eis.py](examples/eis.py) | impedance spectrum with live output |
+| [ca_steps.py](examples/ca_steps.py) | potential steps with live output |
+| [io_trigger.py](examples/io_trigger.py) | trigger and digital output |
+| [mux_loop.py](examples/mux_loop.py) | all channels of a multiplexer |
+| [custom_sequence.py](examples/custom_sequence.py) | own waveform with a current limit |
+| [custom_recipe.py](examples/custom_recipe.py) | own technique |
+
+They use the simulator unless the environment variable `DENSTAT_PORT` names a port.
 
 ## Development
 
@@ -25,3 +190,7 @@ ruff check . && ruff format --check .
 mypy
 pytest
 ```
+
+With a device and nothing but a dummy cell connected, set `DENSTAT_PORT` to run the hardware
+tests too. [SPEC.md](SPEC.md) describes the protocol and the design; changes are listed in
+[CHANGELOG.md](CHANGELOG.md).

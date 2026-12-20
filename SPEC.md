@@ -1,6 +1,16 @@
-# pydenstat — Specification v0.6
+# pydenstat — Specification v0.7
 
 ## Changelog
+
+**v0.7** (2026-12-20)
+- Discovery: matching and behaviour for busy or foreign ports (§3, §6.1).
+- I/O: `IO_SET` accepts null per output and, like `IO_GET`, works during a run. Power-up and
+  end-of-run states defined (§4.3).
+- Trigger: start trigger, pulse length, edge, flag bit 4 and the `trigger_in` event defined
+  (§4.5, §4.8, §5.0). `wait_trigger` behaves like `hold`; a timeout continues the run (§5.1.1).
+- Multiplexer: all channels open at power-up, a selected channel stays selected (§5.0).
+- Ctrl+C while waiting on a `RunHandle` also aborts the run (§4.9).
+- `SimConfig`: `mux_channels`, `io_loopback`, `trigger_period` (§7).
 
 **v0.6** (2026-12-20)
 - Trains: sampling independent of other segments, common averaging window, meaning of `E`
@@ -126,8 +136,10 @@ Range index 0 is always the largest current.
 
 - USB Full-Speed CDC-ACM (virtual serial port). Baud rate is ignored by the device.
 - Discovery: match USB VID/PID **[TBD-HW: placeholder VID 0x0483 / PID 0x5740]**
-  and the USB product string `DenStat`. Allow explicit `port=` override.
-- One host connection at a time.
+  and the USB product string `DenStat`. Allow explicit `port=` override. Windows does not
+  report the product string; ports without one are candidates too. A candidate counts as a
+  DenStat only if it answers `GET_INFO`.
+- One host connection at a time; the driver opens the port exclusively.
 
 ---
 
@@ -182,7 +194,7 @@ Host → device:
 | 0x20 | `METHOD_LOAD` | method map (§5) | `ACK {"method_id": int, "est_duration": float\|null, "est_points": int\|null}` (null = unbounded) / `NACK` |
 | 0x21 | `RUN` | `{"method_id": int}` | `ACK`, then `DATA`/`EIS_POINT`/`EVENT`, then `DONE` |
 | 0x22 | `ABORT` | — | `ACK`, then `DONE {"reason": "aborted"}`; if no run is active, `ACK` only (§4.9) |
-| 0x30 | `IO_SET` | `{"dout": [bool×4]?, "aout": float?}` | `ACK`/`NACK` |
+| 0x30 | `IO_SET` | `{"dout": [bool\|null ×4]?, "aout": float?}` (null = unchanged) | `ACK`/`NACK` |
 | 0x31 | `IO_GET` | — | `IO_STATE` |
 | 0x32 | `TRIGGER_CFG` | `{"out_on_start": bool, "out_pulse_s": float, "in_start": bool, "in_edge": "rising"\|"falling"}` | `ACK`/`NACK` |
 | 0x33 | `MUX_SELECT` | `{"channel": int\|null}` (null = all open) | `ACK`/`NACK` |
@@ -215,6 +227,15 @@ if its type is in `0x81–0x8F` **and** its `seq` matches.
 
 Received messages of an unknown type are dropped with a warning. Received vendor types
 (`0xE0–0xFF`) are ignored (debug log); the encoder must refuse to build them.
+
+Auxiliary I/O:
+- `IO_SET` and `IO_GET` are accepted during a run. `TRIGGER_CFG` and `MUX_SELECT` are answered
+  with `BUSY` during a run.
+- At power-up all digital outputs are low, the analog output is 0 V, all multiplexer channels
+  are open and `TRIGGER_CFG` is `{out_on_start: false, out_pulse_s: 0.001, in_start: false,
+  in_edge: "rising"}`.
+- Outputs keep their state at the end of a run, on abort and on disconnect; only the cell is
+  opened.
 
 ### 4.4 INFO
 ```json
@@ -276,7 +297,7 @@ techniques here without requiring a driver release.
 | 1 | potential out of range |
 | 2 | compliance limit reached (CE saturated) |
 | 3 | range changed at this point |
-| 4 | trigger-in seen |
+| 4 | trigger-in seen (`in_edge` of `TRIGGER_CFG`) since the previous point |
 | 5 | point excluded from analysis (e.g. settling after range change) |
 
 ### 4.6 Data blocks
@@ -355,6 +376,8 @@ malformed (`ProtocolError` in the codec) and handled the same way. `n_points = 0
 `stop_condition {"segment": int, "condition": int, "action": str}`.
 `t` in every event is the time since run start. `cycle_start` and `step_start` are reserved
 for future native techniques; `SEQUENCE` does not emit them.
+`trigger_in` is sent when a trigger arrives that was waited for, by a start trigger (`t` = 0)
+or `wait_trigger`. Other triggers during a run only set flag bit 4.
 Unknown event kinds are kept in the result and passed to the user unchanged.
 
 ### 4.9 Safety requirements (firmware and driver)
@@ -376,7 +399,10 @@ Driver:
   shorter), from a background thread, so slow user code cannot stall it. If two heartbeats
   in a row are not answered, the connection counts as lost.
 - On any exception or `KeyboardInterrupt` during a run, send `ABORT`, then
-  `CELL {"on": false}`, before propagating.
+  `CELL {"on": false}`, before propagating. This includes `KeyboardInterrupt` while waiting on
+  a `RunHandle`, and an interrupt that arrives while the run is being started.
+- If sending a frame was interrupted, the next one is preceded by an extra `0x00`, so that an
+  `ABORT` is not lost.
 
 ---
 
@@ -414,6 +440,14 @@ may add more native techniques; they are announced with a schema in `INFO.techni
 ```
 All times in s, potentials in V (vs RE), currents in A, rates in V/s, charge in C.
 
+- `trigger.wait_in`: after `RUN` is acknowledged, the run starts only when a trigger arrives.
+  Until then the state is `"running"` with `t` = 0, the cell stays as it was, and the run can be
+  aborted. `trigger.pulse_out`: send a trigger pulse at `t` = 0.
+- `in_start` and `out_on_start` of `TRIGGER_CFG` do the same for every run. Edge and pulse
+  length always come from `TRIGGER_CFG`.
+- `mux_channel`: select this channel before the start; null = leave the selection unchanged.
+  The channel stays selected after the run.
+
 ### 5.1 `SEQUENCE` (schema `builtin/sequence/1`)
 
 ```json
@@ -437,8 +471,8 @@ optional `"sample"` (§5.1.3) and optional `"stop"` (§5.1.4).
 | `pulse_train` | `base_from`, `base_to`, `base_step`, `pulse`, `t_pulse`, `t_period`, `pulse_step?`, `n_pulses?` | staircase of base values; each period holds `base` for `t_period − t_pulse`, then applies `base + pulse` for the final `t_pulse`. `pulse_step` (signed, default 0) is added to `pulse` after every period. `n_pulses` sets the number of periods and is required if `base_step` is 0; otherwise it follows from the staircase. Covers DPV/NPV-style waveforms |
 | `square_train` | `base_from`, `base_to`, `base_step`, `amplitude`, `frequency` | Osteryoung square wave: on each base level, forward half-cycle at `base + amplitude`, reverse at `base − amplitude`. `amplitude` may be negative, for cathodic scans |
 | `ocp` | `t` | open circuit (cell relay open or CE high-Z, **[TBD-HW]**), measure E only |
-| `set_io` | `dout: [bool\|null ×4]`, `aout: float\|null`, `trigger_pulse_s: float\|null` | zero-duration: change aux outputs (null = unchanged) |
-| `wait_trigger` | `edge`, `timeout` | pause (holding current value) until trigger in; `timeout` 0 = forever |
+| `set_io` | `dout: [bool\|null ×4]`, `aout: float\|null`, `trigger_pulse_s: float\|null` | zero-duration: change aux outputs and send a trigger pulse (null or missing = unchanged) |
+| `wait_trigger` | `edge` (default `"rising"`), `timeout` (default 0) | hold the current value until an edge arrives at trigger in, sampling like `hold`; after `timeout` continue with the next item; 0 = wait forever |
 | `set_range` | `current_range`, `bandwidth` | zero-duration: change range/bandwidth (`"auto"` allowed, null = unchanged) |
 
 Ramps: every level lasts `step / rate`. The first level is `from` itself if given, or one
@@ -562,8 +596,12 @@ import denstat
 
 denstat.list_devices() -> list[DeviceDescriptor]      # port, serial, variant (via INFO)
 denstat.connect(port: str | None = None, *, simulate: bool | SimConfig = False,
-                timeout: float = 2.0) -> Device       # None = first found
+                timeout: float = 2.0) -> Device       # None = first that answers
 ```
+
+`list_devices()` opens every candidate port briefly. Ports that are in use or do not answer
+are skipped with a logged warning. If `connect()` finds nothing, its error lists the ports
+tried and the reasons.
 
 ### 6.2 Device
 ```python
@@ -584,7 +622,8 @@ class Device:                     # also a context manager (closes, cell off)
     @property
     def last_result(self) -> Result | None
 
-    io: IO                        # .dout, .din, .aout, .trigger_cfg(...), .mux_select(ch)
+    io: IO                        # .state(), .dout, .din, .aout, .trigger_in,
+                                  # .trigger_cfg(...), .mux_select(ch); dout, aout assignable
     def close(self) -> None
 ```
 - `run()` is a generator; breaking out of the loop aborts the run.
@@ -731,6 +770,11 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
 - `SimConfig(extra_techniques={...})` lets tests announce an extra native technique
   with an inline schema, to test the generic `Method` path. The simulator validates the
   parameters; running it holds 0 V for 1 s and sends 10 points of `t`, `E`, `I`.
+- `SimConfig(mux_channels=0, io_loopback=False, trigger_period=None)`: number of multiplexer
+  channels, each with its own copy of the cell; digital outputs wired to the inputs (otherwise
+  low); time between simulated trigger-in pulses, which arrive at run times `k × trigger_period`
+  and, for a start trigger, one period after `RUN`. With no channel selected, the simulated
+  cell is 1 TΩ.
 - Single readings: the cell state advances in wall-clock time. With the cell off, I = 0 and
   E is the open-circuit potential. `E_ce` is modelled as −E (no drop between RE and CE).
   `noise_rel` applies to E and I, `noise_abs` (A) to I only. Current beyond full scale is
@@ -757,11 +801,12 @@ pydenstat/
     sequence.py           # SEQUENCE builder (segments, loops, sample, stop)
     recipes/              # one module per recipe + registry (__init__.py)
     eis.py                # EIS method
+    io.py                 # IO, IOState
     results.py            # Chunk, Result, save/load
     info.py               # DeviceInfo, Status, Reading dataclasses
     errors.py
     discovery.py          # list_devices
-    sim/                  # simulator: device.py, base.py, engine.py, eis.py,
+    sim/                  # simulator: device.py, base.py, engine.py, eis.py, io.py,
                           # analog.py, models.py, redox.py
   tests/                  # pytest
   examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,

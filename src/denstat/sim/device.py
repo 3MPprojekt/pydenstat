@@ -14,6 +14,7 @@ import numpy as np
 from denstat.errors import DenstatConnectionError, ParameterError, ProtocolError
 from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder, encode_frame
 from denstat.info import DeviceInfo
+from denstat.io import EDGES, check_mux_channel, check_outputs, check_pulse
 from denstat.methods import check_payload
 from denstat.protocol import ErrorCode, MsgType, decode_map, encode_message
 from denstat.sequence import resolve_items
@@ -21,7 +22,8 @@ from denstat.sim.analog import AnalogFrontEnd, State
 from denstat.sim.base import SimRun
 from denstat.sim.eis import EisRun
 from denstat.sim.engine import SequenceRun
-from denstat.sim.models import CellModel, Randles
+from denstat.sim.io import PULSE_IN, AuxIO
+from denstat.sim.models import CellModel, Randles, Resistor
 from denstat.transport import POLL_INTERVAL
 
 CURRENT_RANGES: dict[str, list[float]] = {
@@ -41,6 +43,9 @@ _EIS_PARAMS: dict[str, dict[str, Any]] = {
     "t_equilibrate": {"type": "float", "unit": "s", "min": 0.0, "default": 0.0},
 }
 
+
+_MAX_MUX_CHANNELS = 256
+_OPEN_RESISTANCE = 1e12  # Ω, seen if no multiplexer channel is selected
 
 # Run in place of techniques announced with SimConfig.extra_techniques
 _PLACEHOLDER: dict[str, Any] = {
@@ -73,6 +78,15 @@ class SimConfig:
     extra_techniques : mapping
         Additional entries for ``INFO.techniques``. Their parameters are validated, but
         running them only holds 0 V for 1 s and sends 10 points of t, E and I.
+    mux_channels : int
+        Number of channels of the multiplexer; 0 for none. Every channel has its own copy
+        of the cell, which rests while it is not selected.
+    io_loopback : bool
+        Whether each digital output is wired to the input with the same number;
+        otherwise all inputs are low.
+    trigger_period : float or None
+        Time in s of run time between pulses (1 ms long) at the trigger input, also while
+        waiting for the start of a run; ``None`` for no pulses.
     """
 
     variant: str = "HR"
@@ -83,6 +97,9 @@ class SimConfig:
     seed: int = 0
     heartbeat_s: float = 3.0
     extra_techniques: Mapping[str, Any] = field(default_factory=dict)
+    mux_channels: int = 0
+    io_loopback: bool = False
+    trigger_period: float | None = None
 
     def __post_init__(self) -> None:
         """Validate the settings."""
@@ -96,6 +113,13 @@ class SimConfig:
                 raise ParameterError(f"{name} = {value} must be finite and not negative")
         if not (math.isfinite(self.heartbeat_s) and self.heartbeat_s > 0):
             raise ParameterError(f"heartbeat_s = {self.heartbeat_s} must be positive")
+        if not 0 <= self.mux_channels <= _MAX_MUX_CHANNELS:
+            raise ParameterError(
+                f"mux_channels = {self.mux_channels} is not from 0 to {_MAX_MUX_CHANNELS}"
+            )
+        period = self.trigger_period
+        if period is not None and not (math.isfinite(period) and period >= 2 * PULSE_IN):
+            raise ParameterError(f"trigger_period = {period} s is shorter than {2 * PULSE_IN} s")
 
 
 class _Nack(Exception):
@@ -148,8 +172,11 @@ class SimDevice:
         self._info = self._build_info()
         self._parsed_info = DeviceInfo.from_dict(self._info)
         self._ranges = CURRENT_RANGES[config.variant]
+        # With a multiplexer, all channels are open at first.
+        self._cells = [copy.deepcopy(config.cell) for _ in range(config.mux_channels)]
+        self.io = AuxIO(self._parsed_info.io, config.io_loopback, config.trigger_period)
         self._analog = AnalogFrontEnd(
-            copy.deepcopy(config.cell),
+            Resistor(_OPEN_RESISTANCE) if self._cells else copy.deepcopy(config.cell),
             self._ranges,
             self._parsed_info.potential_range,
             self._parsed_info.compliance_v,
@@ -160,6 +187,7 @@ class SimDevice:
         self._last_update = self._last_frame = clock()
         self._method: Callable[..., SimRun] | None = None
         self._method_id = 0
+        self._method_mux: int | None = None
         self._run: SimRun | None = None
         self._event_seq = 0
         self._after_reply: Callable[[], None] | None = None
@@ -174,6 +202,10 @@ class SimDevice:
             MsgType.METHOD_LOAD: self._on_method_load,
             MsgType.RUN: self._on_run,
             MsgType.ABORT: self._on_abort,
+            MsgType.IO_SET: self._on_io_set,
+            MsgType.IO_GET: self._on_io_get,
+            MsgType.TRIGGER_CFG: self._on_trigger_cfg,
+            MsgType.MUX_SELECT: self._on_mux_select,
         }
 
     def receive(self, data: bytes) -> None:
@@ -227,8 +259,6 @@ class SimDevice:
         handler = self._handlers.get(msg_type)
         try:
             if handler is None:
-                if msg_type < 0x80 and msg_type in set(MsgType):
-                    raise _Nack(ErrorCode.UNSUPPORTED, "not implemented in the simulator yet")
                 raise _Nack(ErrorCode.UNKNOWN_TYPE, f"type 0x{msg_type:02X}")
             try:
                 payload = decode_map(frame.payload)
@@ -265,8 +295,6 @@ class SimDevice:
         except ParameterError as exc:
             raise _Nack(ErrorCode.BAD_PARAM, str(exc)) from exc
         common = payload.get("common", {})
-        if any((common.get("trigger") or {}).values()):
-            raise _Nack(ErrorCode.UNSUPPORTED, "not implemented in the simulator yet")
         technique = payload["technique"]
         if technique == "EIS":
             self._method = partial(EisRun, params=params, common=common)
@@ -277,6 +305,7 @@ class SimDevice:
                 params = _PLACEHOLDER
             items = resolve_items(params, self._parsed_info)
             self._method = partial(SequenceRun, items=items, params=params, common=common)
+        self._method_mux = common.get("mux_channel")
         self._method_id = self._method_id % 0xFFFF + 1
         reply = {"method_id": self._method_id, "est_duration": duration, "est_points": points}
         return MsgType.ACK, reply
@@ -286,9 +315,12 @@ class SimDevice:
         if self._method is None or payload.get("method_id") != self._method_id:
             raise _Nack(ErrorCode.NOT_LOADED, "method_id")
         self._advance()
+        if self._method_mux is not None:
+            self._analog.connect(self._cells[self._method_mux])
         self._run = self._method(
             method_id=self._method_id,
             analog=self._analog,
+            io=self.io,
             send=self._send_unsolicited,
             on_end=self._on_run_end,
             link_alive=self._link_alive,
@@ -366,6 +398,50 @@ class SimDevice:
         temps = self._temp_rng.normal(25.0, 0.05, self._info["temps"])
         return MsgType.TEMPS, {"t": temps.tolist()}
 
+    def _on_io_set(self, payload: dict[str, Any]) -> _Reply:
+        dout, aout = payload.get("dout"), payload.get("aout")
+        self._validate(check_outputs, dout, aout, self._parsed_info.io)
+        self.io.set(dout, aout)
+        return MsgType.ACK, {}
+
+    def _on_io_get(self, _: dict[str, Any]) -> _Reply:
+        io, run = self.io, self._run
+        trig_in = run is not None and io.level(run.t)
+        state = {"dout": io.dout, "din": io.din, "aout": io.aout, "trig_in": trig_in}
+        return MsgType.IO_STATE, state
+
+    def _on_trigger_cfg(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle()
+        for key in ("out_on_start", "in_start"):
+            if not isinstance(payload.get(key), bool):
+                raise _Nack(ErrorCode.BAD_PARAM, key)
+        if payload.get("in_edge") not in EDGES:
+            raise _Nack(ErrorCode.BAD_PARAM, "in_edge")
+        pulse = payload.get("out_pulse_s")
+        self._validate(check_pulse, "out_pulse_s", pulse, self._parsed_info.io)
+        for key in ("out_on_start", "out_pulse_s", "in_start", "in_edge"):
+            setattr(self.io, key, payload[key])
+        return MsgType.ACK, {}
+
+    def _on_mux_select(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle()
+        if not self._cells:
+            raise _Nack(ErrorCode.UNSUPPORTED, "no multiplexer is attached")
+        channel = payload.get("channel", "missing")
+        self._validate(check_mux_channel, channel, self._parsed_info.io)
+        self._advance()
+        self._analog.connect(
+            Resistor(_OPEN_RESISTANCE) if channel is None else self._cells[channel]
+        )
+        return MsgType.ACK, {}
+
+    @staticmethod
+    def _validate(check: Callable[..., None], *args: Any) -> None:
+        try:
+            check(*args)
+        except ParameterError as exc:
+            raise _Nack(ErrorCode.BAD_PARAM, str(exc)) from exc
+
     def _advance(self, now: float | None = None) -> State:
         """Advance the cell to the present wall-clock time."""
         now = self._clock() if now is None else now
@@ -407,7 +483,7 @@ class SimDevice:
                 "trigger": True,
                 "rs485": True,
                 "i2c_ext": True,
-                "mux_channels": 0,
+                "mux_channels": self._config.mux_channels,
             },
             "temps": 4,
         }

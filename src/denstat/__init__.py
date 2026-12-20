@@ -2,6 +2,7 @@
 
 from denstat import sim
 from denstat.device import Device, connect
+from denstat.discovery import DeviceDescriptor, list_devices
 from denstat.eis import EIS
 from denstat.errors import (
     BusyError,
@@ -15,6 +16,7 @@ from denstat.errors import (
     TimeoutError,
 )
 from denstat.info import DeviceInfo, Reading, Status
+from denstat.io import IO, IOState
 from denstat.methods import Method
 from denstat.protocol import PointFlag
 from denstat.recipes import (
@@ -46,6 +48,7 @@ __all__ = [
     "CV",
     "DPV",
     "EIS",
+    "IO",
     "LSV",
     "NPV",
     "OCP",
@@ -58,9 +61,11 @@ __all__ = [
     "DenstatError",
     "DenstatTimeoutError",
     "Device",
+    "DeviceDescriptor",
     "DeviceError",
     "DeviceInfo",
     "Event",
+    "IOState",
     "Method",
     "ParameterError",
     "PointFlag",
@@ -75,6 +80,7 @@ __all__ = [
     "TimeoutError",
     "__version__",
     "connect",
+    "list_devices",
     "recipes",
     "register_recipe",
     "sim",

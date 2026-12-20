@@ -138,10 +138,21 @@ class SequenceRun(SimRun):
                 current_range = item["current_range"]
                 self._analog.fixed_range = None if current_range == "auto" else current_range
             return None
+        if item["seg"] == "set_io":
+            self._io.set(item.get("dout"), item.get("aout"))
+            if item.get("trigger_pulse_s") is not None:
+                self._io.pulses.append((self.t, item["trigger_pulse_s"]))
+            return None
         mode = item.get("mode", self._mode)
         if mode != self._mode:
             self._mode, self._known_setpoint = mode, False
         return self._run_levels(item, self._levels(item))
+
+    def _present_value(self) -> float:
+        """Return the last setpoint, or the measured value if there is none."""
+        if self._known_setpoint:
+            return self._analog.setpoint
+        return self._state.E if self._mode == "pot" else self._state.I
 
     def _levels(self, item: Item) -> Iterator[Level]:
         """Yield the setpoints of a segment with their start and end times."""
@@ -152,6 +163,13 @@ class SequenceRun(SimRun):
                 yield value, start, start + duration, phase
                 start += duration
             return
+        if item["seg"] == "wait_trigger":
+            due = self._io.next_edge(self.t, item["edge"]) - self.t
+            timeout = item["timeout"] or math.inf
+            yield self._present_value(), 0.0, min(due, timeout), None
+            if due <= timeout:  # not reached after a stop condition
+                self._event("trigger_in")
+            return
         if item["seg"] != "ramp":
             end = math.inf if item["t"] is None else item["t"]
             analog.open_circuit = item["seg"] == "ocp"
@@ -160,12 +178,7 @@ class SequenceRun(SimRun):
                 analog.open_circuit = self._known_setpoint = False
             return
         explicit = item["from"] is not None
-        if explicit:
-            start = item["from"]
-        elif self._known_setpoint:
-            start = analog.setpoint
-        else:  # continue smoothly from the measured value
-            start = self._state.E if self._mode == "pot" else self._state.I
+        start = item["from"] if explicit else self._present_value()
         duration = item["step"] / item["rate"]
         for k, value in enumerate(ramp_levels(start, item["to"], item["step"], explicit)):
             yield value, k * duration, (k + 1) * duration, None
@@ -221,10 +234,7 @@ class SequenceRun(SimRun):
                         "Q_seg": charge_seg,
                         "t_seg": t_seg,
                         "E_ce": state.E_ce,
-                        "din0": 0.0,
-                        "din1": 0.0,
-                        "din2": 0.0,
-                        "din3": 0.0,
+                        **{f"din{i}": float(on) for i, on in enumerate(self._io.din)},
                     }
                     if previous is not None and dt > 0:
                         values["dEdt"] = (state.E - previous.E) / dt
@@ -309,6 +319,7 @@ class SequenceRun(SimRun):
         tag: int = 0,
     ) -> None:
         analog = self._analog
+        flags |= self._trigger_flag()
         if setpoint is None:
             setpoint = analog.setpoint
         before = analog.active_range

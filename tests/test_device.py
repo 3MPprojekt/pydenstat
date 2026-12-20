@@ -137,9 +137,9 @@ def test_parameters_are_checked_before_sending(call: Callable[[Any], None]) -> N
 
 def test_nack_raises_device_error() -> None:
     with denstat.connect(simulate=True) as dev:
-        with pytest.raises(denstat.DeviceError, match="not implemented") as excinfo:
-            dev._request(MsgType.IO_GET, MsgType.IO_STATE)
-        assert excinfo.value.code == 7
+        with pytest.raises(denstat.DeviceError, match="n_avg") as excinfo:
+            dev._request(MsgType.READ, MsgType.READING, {"n_avg": 0})
+        assert excinfo.value.code == 3
 
 
 def test_threads_share_a_device() -> None:
@@ -299,8 +299,6 @@ def test_connect_arguments() -> None:
         denstat.connect("COM1", simulate=True)
     with pytest.raises(denstat.ParameterError):
         denstat.connect(simulate=True, timeout=0)
-    with pytest.raises(denstat.DenstatConnectionError, match="port="):
-        denstat.connect()
     with pytest.raises(denstat.DenstatConnectionError, match="cannot open"):
         denstat.connect("no-such-port")
 

@@ -11,6 +11,7 @@ from typing import Any
 
 from denstat.errors import ParameterError
 from denstat.info import DeviceInfo
+from denstat.io import EDGES, check_outputs, check_pulse
 from denstat.methods import Estimate, Method, check_index
 from denstat.protocol import STANDARD_COLUMNS
 
@@ -44,8 +45,9 @@ _FIELDS = {
     "square_train": {"base_from", "base_to", "base_step", "amplitude", "frequency"},
     "ocp": {"t"},
     "set_range": {"current_range", "bandwidth"},
+    "set_io": {"dout", "aout", "trigger_pulse_s"},
+    "wait_trigger": {"edge", "timeout"},
 }
-_LATER = {"set_io", "wait_trigger"}
 TRAINS = {"pulse_train", "square_train"}
 _SAMPLE_POINTS = {"pulse_end", "base_end"}
 
@@ -229,6 +231,48 @@ def set_range(
     """Change current range and bandwidth; ``None`` leaves a setting unchanged."""
     fields = {"current_range": current_range, "bandwidth": bandwidth}
     return _segment("set_range", fields, options)
+
+
+def set_io(
+    *,
+    dout: list[bool | None] | None = None,
+    aout: float | None = None,
+    trigger_pulse_s: float | None = None,
+    **options: Any,
+) -> Item:
+    """Change auxiliary outputs; ``None`` leaves a setting unchanged.
+
+    Parameters
+    ----------
+    dout : list of bool or None, optional
+        Level of every digital output.
+    aout : float, optional
+        Analog output in V.
+    trigger_pulse_s : float, optional
+        Send a trigger pulse of this length in s.
+    **options
+        Common segment options; see `hold`.
+    """
+    fields = {"dout": dout, "aout": aout, "trigger_pulse_s": trigger_pulse_s}
+    return _segment("set_io", fields, options)
+
+
+def wait_trigger(edge: str = "rising", timeout: float = 0.0, **options: Any) -> Item:
+    """Hold the current value until a trigger arrives.
+
+    Points are recorded as in `hold`, unless ``record=False`` is given. The event
+    ``trigger_in`` tells an arrived trigger from a timeout.
+
+    Parameters
+    ----------
+    edge : str, optional
+        ``"rising"`` or ``"falling"``.
+    timeout : float, optional
+        Continue without a trigger after this time in s; 0 waits forever.
+    **options
+        Common segment options; see `hold`.
+    """
+    return _segment("wait_trigger", {"edge": edge, "timeout": timeout}, options)
 
 
 def loop(count: int, items: Iterable[Item], label: str | None = None) -> Item:
@@ -427,8 +471,6 @@ class _Resolver:
 
     def _segment(self, item: Item, path: str, depth: int) -> Item:
         kind = item["seg"]
-        if kind in _LATER:
-            raise ParameterError(f"{path}: this segment is not supported yet")
         if not isinstance(kind, str) or kind not in _FIELDS:
             raise ParameterError(f"{path}: unknown segment kind")
         unknown = set(item) - _COMMON_FIELDS - _FIELDS[kind]
@@ -450,11 +492,36 @@ class _Resolver:
         if "sample" in item:
             self._set_sample(item["sample"], path, steps=kind == "ramp")
         resolved["sample"] = dict(self.sample)
-        if kind in ("hold", "ocp"):  # they have no steps to inherit per_step for
+        if kind == "set_io":
+            self._check_io(item, path)
+        if kind in ("hold", "ocp", "wait_trigger"):  # no steps to inherit per_step for
             resolved["sample"] = {"interval": self.interval}
-            if item.get("t") is not None or not resolved["stop"]:
-                _number(item, "t", path, positive=True)
+        if kind == "wait_trigger":
+            self._wait(resolved, path)
+        if kind in ("hold", "ocp") and (item.get("t") is not None or not resolved["stop"]):
+            _number(item, "t", path, positive=True)
         return resolved
+
+    def _check_io(self, item: Item, path: str) -> None:
+        try:
+            check_outputs(item.get("dout"), item.get("aout"), self.info.io)
+            if item.get("trigger_pulse_s") is not None:
+                check_pulse("trigger_pulse_s", item["trigger_pulse_s"], self.info.io)
+        except ParameterError as exc:
+            raise ParameterError(f"{path}: {exc}") from None
+
+    def _wait(self, resolved: Item, path: str) -> None:
+        """Check a wait_trigger segment and fill in its defaults."""
+        if not self.info.io.trigger:
+            raise ParameterError(f"{path}: the device has no trigger")
+        if resolved.setdefault("edge", "rising") not in EDGES:
+            raise ParameterError(
+                f"{path}: edge = {resolved['edge']!r} is not 'rising' or 'falling'"
+            )
+        resolved.setdefault("timeout", 0.0)
+        timeout = _number(resolved, "timeout", path)
+        if timeout < 0:
+            raise ParameterError(f"{path}: timeout = {timeout} must not be negative")
 
     def _set_sample(self, given: Any, path: str, steps: bool) -> None:
         max_rate = self.info.max_sample_rate
@@ -591,6 +658,8 @@ def _walk(items: list[Item], path: str, state: _State, info: DeviceInfo) -> Esti
 
 def _walk_segment(item: Item, path: str, state: _State, info: DeviceInfo) -> Estimate:
     kind = item["seg"]
+    if kind == "set_io":
+        return 0.0, 0
     if kind == "set_range":
         if item.get("current_range") is not None:
             if item["current_range"] != "auto":
@@ -614,6 +683,9 @@ def _walk_segment(item: Item, path: str, state: _State, info: DeviceInfo) -> Est
             raise ParameterError(f"{path}: galvanostatic control needs a fixed current_range")
         high = info.current_ranges[state.current_range]
         low, unit = -high, "A"
+
+    if kind == "wait_trigger":
+        return _timed(item["timeout"] or None, item)
 
     def setpoint(key: str) -> float:
         value = _number(item, key, path)
@@ -730,7 +802,9 @@ __all__ = [
     "ramp_levels",
     "resolve_items",
     "sample",
+    "set_io",
     "set_range",
     "square_train",
     "stop",
+    "wait_trigger",
 ]

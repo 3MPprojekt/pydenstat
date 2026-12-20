@@ -141,3 +141,7 @@ class AnalogFrontEnd:
         re, im = self._rng.standard_normal(2).tolist()
         sigma = math.hypot(self._noise_rel, self._noise_abs / I) / math.sqrt(n_avg)
         return 1 + sigma * complex(re, im)
+
+    def connect(self, cell: CellModel) -> None:
+        """Connect another cell."""
+        self._cell = cell

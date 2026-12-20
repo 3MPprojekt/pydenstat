@@ -1,6 +1,7 @@
 """Life cycle shared by all runs of the simulated firmware."""
 
 import logging
+import math
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -9,6 +10,7 @@ from typing import Any
 
 from denstat.protocol import MsgType, PointFlag
 from denstat.sim.analog import AnalogFrontEnd, State
+from denstat.sim.io import AuxIO
 
 _log = logging.getLogger("denstat")
 
@@ -28,6 +30,8 @@ class SimRun(ABC):
         The ``common`` map of the method.
     analog : AnalogFrontEnd
         Front end, owned by the run until it ends.
+    io : AuxIO
+        Auxiliary I/O, which the host can change during the run.
     send : callable
         Sends a message type with an encoded or unencoded payload.
     on_end : callable
@@ -48,6 +52,7 @@ class SimRun(ABC):
         method_id: int,
         common: dict[str, Any],
         analog: AnalogFrontEnd,
+        io: AuxIO,
         send: Callable[[MsgType, Any], None],
         on_end: Callable[[], None],
         link_alive: Callable[[], bool],
@@ -59,6 +64,7 @@ class SimRun(ABC):
         self.t = 0.0
         self._common = common
         self._analog = analog
+        self._io = io
         self._send = send
         self._on_end = on_end
         self._link_alive = link_alive
@@ -69,6 +75,7 @@ class SimRun(ABC):
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._main, name="denstat-sim-run", daemon=True)
         self._n_points = 0
+        self._t_last_point = 0.0
         self._state = State(0.0, 0.0, 0.0, 0.0, PointFlag(0))
 
     def start(self) -> None:
@@ -98,6 +105,7 @@ class SimRun(ABC):
         message = None
         cell_off = self._common.get("cell_off_at_end", True)
         try:
+            self._synchronise()
             self._begin()
             reason = self._execute()
         except Interrupted as exc:
@@ -115,6 +123,27 @@ class SimRun(ABC):
             done["msg"] = message
         self._on_end()
         self._send(MsgType.DONE, done)
+
+    def _synchronise(self) -> None:
+        """Wait for the start trigger and send the start pulse, as configured."""
+        trigger = self._common.get("trigger") or {}
+        if self._io.in_start or trigger.get("wait_in"):
+            period = self._io.trigger_period
+            instant = self._speed == 0 and math.isfinite(period)
+            due = time.monotonic() + (0 if instant else period / (self._speed or 1))
+            while (remaining := due - time.monotonic()) > 0:
+                self._wake.wait(min(remaining, 0.05))
+                self._check()
+            self._analog.advance(period)
+            self._event("trigger_in")
+        if self._io.out_on_start or trigger.get("pulse_out"):
+            self._io.pulses.append((0.0, self._io.out_pulse_s))
+
+    def _trigger_flag(self) -> PointFlag:
+        """Return ``TRIGGER_IN`` if a trigger came since the previous point."""
+        edge = self._io.next_edge(self._t_last_point, self._io.in_edge)
+        self._t_last_point = self.t
+        return PointFlag.TRIGGER_IN if edge <= self.t + 1e-9 else PointFlag(0)
 
     def _begin(self) -> None:
         self._wall_start = time.monotonic()

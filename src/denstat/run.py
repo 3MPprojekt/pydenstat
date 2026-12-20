@@ -27,6 +27,8 @@ class RunHandle:
 
     Iterate over it to get each `Chunk` as it arrives; several iterators share the
     chunks between them. Data is collected for `result` whether or not it is iterated.
+    Pressing Ctrl+C while waiting for chunks or the result aborts the run and switches
+    the cell off.
 
     Attributes
     ----------
@@ -43,12 +45,14 @@ class RunHandle:
         info: DeviceInfo,
         abort: Callable[[], None],
         on_result: Callable[[Result], None],
+        stop: Callable[["RunHandle"], None],
     ) -> None:
         self.method = method
         self.method_id = method_id
         self._info = info
         self._abort = abort
         self._on_result = on_result
+        self._stop = stop
         self._started_at = datetime.now(timezone.utc)
         self._queue: queue.SimpleQueue[Chunk] = queue.SimpleQueue()
         self._finished = threading.Event()
@@ -88,10 +92,14 @@ class RunHandle:
             `Device.last_result`.
         """
         waited = 0.0
-        while not self._finished.wait(_WAIT_SLICE):
-            waited += _WAIT_SLICE
-            if timeout is not None and waited >= timeout:
-                raise DenstatTimeoutError(f"the run has not ended within {timeout:g} s")
+        try:
+            while not self._finished.wait(_WAIT_SLICE):
+                waited += _WAIT_SLICE
+                if timeout is not None and waited >= timeout:
+                    raise DenstatTimeoutError(f"the run has not ended within {timeout:g} s")
+        except KeyboardInterrupt:
+            self._stop_if_running()
+            raise
         if self._error is not None:
             raise self._error
         assert self._result is not None
@@ -99,15 +107,23 @@ class RunHandle:
 
     def __iter__(self) -> Iterator[Chunk]:
         """Yield chunks until the run ends; raises if the connection is lost."""
-        while True:
-            finished = self._finished.is_set()  # before looking for remaining chunks
-            try:
-                yield self._queue.get(block=not finished, timeout=_WAIT_SLICE)
-            except queue.Empty:
-                if finished:
-                    break
+        try:  # around everything, as an interrupt can arrive at any line
+            while True:
+                finished = self._finished.is_set()  # before looking for remaining chunks
+                try:
+                    yield self._queue.get(block=not finished, timeout=_WAIT_SLICE)
+                except queue.Empty:
+                    if finished:
+                        break
+        except KeyboardInterrupt:
+            self._stop_if_running()
+            raise
         if self._error is not None:
             raise self._error
+
+    def _stop_if_running(self) -> None:
+        if not self.done:
+            self._stop(self)
 
     # --- Called by the reader thread ------------------------------------------------
 

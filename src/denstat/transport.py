@@ -45,7 +45,9 @@ class SerialTransport:
 
     def __init__(self, port: str) -> None:
         try:
-            self._serial = serial.serial_for_url(port, timeout=POLL_INTERVAL, write_timeout=1.0)
+            self._serial = serial.serial_for_url(
+                port, timeout=POLL_INTERVAL, write_timeout=1.0, exclusive=True
+            )
         except (OSError, ValueError) as exc:  # SerialException is an OSError
             raise DenstatConnectionError(f"cannot open {port}: {exc}") from exc
 

@@ -53,7 +53,7 @@ class EisRun(SimRun):
         I_peak = abs(self._state.I) + I_ac
         before = analog.active_range
         analog.select_range(I_peak)
-        flags = self._state.flags
+        flags = self._state.flags | self._trigger_flag()
         if index > 0 and analog.active_range != before:
             flags |= PointFlag.RANGE_CHANGED
             self._event("range_change", {"from": before, "to": analog.active_range})

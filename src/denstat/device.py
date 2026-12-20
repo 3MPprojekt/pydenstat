@@ -19,6 +19,7 @@ from denstat.errors import (
 )
 from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder
 from denstat.info import DeviceInfo, Reading, Status
+from denstat.io import IO
 from denstat.methods import Method, check_index
 from denstat.protocol import (
     STANDARD_COLUMNS,
@@ -73,9 +74,12 @@ class Device:
     ----------
     info : DeviceInfo
         Identity and limits reported by the device.
+    io : IO
+        Auxiliary inputs and outputs, trigger and multiplexer.
     """
 
     info: DeviceInfo
+    io: IO
 
     def __init__(self, transport: Transport, *, timeout: float = 2.0) -> None:
         self._transport = transport
@@ -88,6 +92,7 @@ class Device:
         self._last_result: Result | None = None
         self._state_lock = threading.Lock()  # guards _pending, _error and _run
         self._closed = False
+        self._resync = False  # whether a frame may have been sent incompletely
         self._stop = threading.Event()
         self._decoder = FrameDecoder()
         self._columns = STANDARD_COLUMNS
@@ -99,6 +104,7 @@ class Device:
             self._shutdown()
             raise
         self._columns = self.info.columns
+        self.io = IO(self.info.io, self._request)
         if not self.info.cal.valid:
             _log.warning("device %s has no valid calibration", self.info.serial)
         threading.Thread(target=self._heartbeat, name="denstat-heartbeat", daemon=True).start()
@@ -262,6 +268,14 @@ class Device:
         BusyError
             If a method is running already.
         """
+        return self._start(method, [])
+
+    def _start(self, method: Method, started: list[RunHandle]) -> RunHandle:
+        """Start a method and put its handle into `started` before the device runs it.
+
+        An interrupt can arrive after the start but before the caller has the returned
+        handle; `started` lets it stop the run nevertheless.
+        """
         payload = method.to_payload(self.info)
         with self._lock:
             if self._run is not None and not self._run.done:
@@ -271,13 +285,17 @@ class Device:
             method_id = reply.get("method_id")
             if not isinstance(method_id, int):
                 raise ProtocolError("METHOD_LOAD was acknowledged without a method_id")
-            run = RunHandle(method, method_id, self.info, self.abort, self._set_result)
+            run = RunHandle(
+                method, method_id, self.info, self.abort, self._set_result, self._stop_run
+            )
+            started.append(run)
             with self._state_lock:
                 self._run = run  # before RUN, as data may follow immediately
             try:
                 self._request(MsgType.RUN, MsgType.ACK, {"method_id": method_id})
             except BaseException:
-                self._stop_run(run, wait=False)  # it may have started nevertheless
+                started.clear()
+                self._stop_run(run, started=False)  # it may have started nevertheless
                 with self._state_lock:
                     self._run = None
                 raise
@@ -300,12 +318,11 @@ class Device:
         Chunk
             New points or events.
         """
-        run = self.start(method)
+        started: list[RunHandle] = []
         try:
-            yield from run
+            yield from self._start(method, started)
         finally:
-            if not run.done:
-                self._stop_run(run)
+            self._stop_started(started)
 
     def run_blocking(
         self, method: Method, *, progress: Callable[[Chunk], None] | None = None
@@ -324,15 +341,15 @@ class Device:
         Result
             The complete result; check `Result.reason` for how the run ended.
         """
-        run = self.start(method)
+        started: list[RunHandle] = []
         try:
+            run = self._start(method, started)
             for chunk in run:
                 if progress is not None:
                     progress(chunk)
             return run.result()
         finally:
-            if not run.done:
-                self._stop_run(run)
+            self._stop_started(started)
 
     def abort(self) -> None:
         """Abort the active run, if any. The device opens the cell."""
@@ -341,8 +358,16 @@ class Device:
     def _set_result(self, result: Result) -> None:
         self._last_result = result
 
-    def _stop_run(self, run: RunHandle, wait: bool = True) -> None:
-        """Abort a run and switch the cell off, whatever happens."""
+    def _stop_started(self, started: list[RunHandle]) -> None:
+        for run in started:
+            if not run.done:
+                self._stop_run(run)
+
+    def _stop_run(self, run: RunHandle, started: bool = True) -> None:
+        """Abort a run, switch the cell off and wait until that is done.
+
+        With ``started=False``, it is unknown whether the device has started the run.
+        """
         try:
             self.abort()
         except DenstatError as exc:
@@ -352,8 +377,21 @@ class Device:
                 self.cell(False)
             except DenstatError as exc:
                 _log.warning("could not switch the cell off: %s", exc)
-        if wait and not run._finished.wait(self._timeout):
+        if not (run._finished.wait(self._timeout) if started else self._wait_until_idle()):
             _log.warning("the device did not confirm the end of the run")
+
+    def _wait_until_idle(self) -> bool:
+        """Wait until no run is active; there may be no ``DONE`` to wait for."""
+        deadline = time.monotonic() + self._timeout
+        while time.monotonic() < deadline:
+            try:
+                if self.status().state != "running":
+                    return True
+            except DenstatError as exc:
+                _log.debug("could not read the status: %s", exc)
+                return False
+            time.sleep(0.005)
+        return False
 
     def _heartbeat(self) -> None:
         """Show the device that the host is alive (SPEC §4.9)."""
@@ -419,8 +457,11 @@ class Device:
                 if self._error is not None:
                     raise DenstatConnectionError(str(self._error)) from self._error
                 self._pending = pending
+            resync, self._resync = self._resync, True  # until the frame is sent
             try:
-                self._transport.write(data)
+                # A delimiter keeps the rest of an interrupted frame from spoiling this one.
+                self._transport.write(b"\0" + data if resync else data)
+                self._resync = False
                 if not pending.done.wait(timeout):
                     raise DenstatTimeoutError(f"no reply to {msg_type.name} within {timeout:g} s")
             finally:
@@ -517,8 +558,7 @@ def connect(
     Parameters
     ----------
     port : str, optional
-        Serial port. Automatic discovery is not implemented yet, so this is
-        required unless `simulate` is given.
+        Serial port; by default the first device found is used. See `list_devices`.
     simulate : bool or SimConfig, optional
         Connect to a simulated device instead of real hardware.
     timeout : float, optional
@@ -532,7 +572,7 @@ def connect(
     Raises
     ------
     DenstatConnectionError
-        If the device cannot be opened.
+        If no device is found or it cannot be opened.
     DenstatTimeoutError
         If the device does not answer.
     """
@@ -546,7 +586,21 @@ def connect(
             raise ParameterError("port and simulate exclude each other")
         transport = SimTransport(SimConfig() if simulate is True else simulate)
     elif port is None:
-        raise DenstatConnectionError("automatic discovery is not implemented yet; pass port=")
+        return _connect_first(timeout)
     else:
         transport = SerialTransport(port)
     return Device(transport, timeout=timeout)
+
+
+def _connect_first(timeout: float) -> Device:
+    """Connect to the first device that answers."""
+    from denstat.discovery import find_ports
+
+    problems = []
+    for port in find_ports():
+        try:
+            return connect(port, timeout=timeout)
+        except DenstatError as exc:
+            problems.append(f"{port}: {exc}")
+    details = f" ({'; '.join(problems)})" if problems else ""
+    raise DenstatConnectionError(f"no DenStat found{details}; pass port= to choose one")

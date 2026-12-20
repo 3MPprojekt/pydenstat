@@ -322,13 +322,6 @@ def test_real_time_speed() -> None:
     assert len(arrivals) >= 3  # data arrives during the run, not only at the end
 
 
-def test_unimplemented_options_are_rejected_by_the_simulator() -> None:
-    with denstat.connect(simulate=True) as dev:
-        method = Sequence([hold(0, 1)], trigger={"wait_in": True})
-        with pytest.raises(denstat.DeviceError, match="not implemented"):
-            dev.run_blocking(method)
-
-
 def test_simulator_validates_like_firmware() -> None:
     with denstat.connect(simulate=True) as dev:
         for payload, code in (
@@ -522,7 +515,7 @@ def test_rejected_start_is_stopped() -> None:
     with Device(transport) as dev:
         with pytest.raises(denstat.DeviceError, match="fault"):
             dev.start(Sequence([hold(0, 1)]))
-        assert transport.sent[-2:] == [MsgType.ABORT, MsgType.CELL]
+        assert transport.sent[-3:] == [MsgType.ABORT, MsgType.CELL, MsgType.GET_STATUS]
 
 
 @pytest.mark.parametrize("failing", [{MsgType.ABORT}, {MsgType.ABORT, MsgType.CELL}])

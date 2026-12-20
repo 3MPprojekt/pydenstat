@@ -70,13 +70,12 @@ def test_ping_golden_bytes() -> None:
     assert bench.sent == [raw_frame(0x81, 1)]
 
 
-def test_unknown_and_unimplemented_types() -> None:
+def test_unknown_types() -> None:
     bench = Bench()
     for msg_type in (0x7F, 0x81, 0xE0):
         (reply,) = bench.raw(raw_frame(msg_type, 5))
         assert isinstance(reply.payload, dict)
         assert reply.payload["code"] == ErrorCode.UNKNOWN_TYPE
-    assert bench.ask(MsgType.IO_GET).payload["code"] == ErrorCode.UNSUPPORTED
 
 
 def test_corrupt_frame_is_dropped_and_bad_payload_rejected() -> None:

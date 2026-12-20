@@ -10,6 +10,7 @@ import numpy.typing as npt
 
 from denstat.errors import ParameterError
 from denstat.info import DeviceInfo
+from denstat.io import check_mux_channel
 from denstat.protocol import encode_map
 
 _log = logging.getLogger("denstat")
@@ -111,11 +112,10 @@ def check_common(common: Mapping[str, Any], info: DeviceInfo) -> None:
         isinstance(value, bool) for value in trigger.values()
     ):
         raise ParameterError(f"trigger = {trigger!r} may only contain bools wait_in and pulse_out")
-    channel = common.get("mux_channel")
-    if channel is not None:
-        if info.io.mux_channels == 0:
-            raise ParameterError("mux_channel is set, but no multiplexer is attached")
-        check_index("mux_channel", channel, info.io.mux_channels)
+    if any(trigger.values()) and not info.io.trigger:
+        raise ParameterError("trigger is set, but the device has no trigger")
+    if common.get("mux_channel") is not None:
+        check_mux_channel(common["mux_channel"], info.io)
 
 
 def check_payload(payload: Mapping[str, Any], info: DeviceInfo) -> tuple[dict[str, Any], Estimate]:
@@ -177,9 +177,10 @@ class Method:
     cell_off_at_end : bool
         Whether to switch the cell off after the run.
     trigger : dict, optional
-        ``{"wait_in": bool, "pulse_out": bool}``.
+        ``{"wait_in": bool, "pulse_out": bool}``: start only when a trigger arrives;
+        send a trigger pulse at the start.
     mux_channel : int, optional
-        Multiplexer channel to select.
+        Multiplexer channel to select; it stays selected after the run.
     """
 
     technique: str

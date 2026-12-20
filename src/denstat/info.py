@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from denstat.errors import ProtocolError
 from denstat.protocol import ColumnTable, PointFlag, column_table
@@ -24,6 +24,10 @@ def _typed(data: Mapping[str, Any], key: str, kind: type[_T]) -> _T:
     return value
 
 
+def _index_or_auto(data: Mapping[str, Any], key: str) -> int | Literal["auto"]:
+    return "auto" if data[key] == "auto" else _typed(data, key, int)
+
+
 def _pair(data: Mapping[str, Any], key: str) -> tuple[float, float]:
     low, high = _typed(data, key, list)
     return float(low), float(high)
@@ -38,14 +42,34 @@ class Calibration:
     valid : bool
         Whether the device holds a valid calibration.
     date : str or None
-        ISO 8601 date of the calibration.
+        ISO 8601 date on which the calibration was done.
     temp_c : float or None
         Temperature during calibration in °C.
+    due : str or None
+        ISO 8601 date of the last day before the next calibration is overdue;
+        None if the device has no such date.
     """
 
     valid: bool
     date: str | None
     temp_c: float | None
+    due: str | None = None
+
+
+@dataclass(frozen=True)
+class TempSensor:
+    """A temperature sensor of the device.
+
+    Attributes
+    ----------
+    name : str
+        Name given by the firmware. ``"analog"`` is the sensor at the analog front end.
+    limit_c : float
+        Highest permitted temperature in °C.
+    """
+
+    name: str
+    limit_c: float
 
 
 @dataclass(frozen=True)
@@ -98,8 +122,8 @@ class DeviceInfo:
         Heartbeat timeout of the device during a run, in s.
     max_sample_rate : float
         Highest sampling rate in Hz.
-    temps : int
-        Number of temperature sensors.
+    temps : tuple of TempSensor
+        Temperature sensors, in the order of `Device.temperatures`.
     columns : mapping of int to Column
         All DATA columns that can be decoded.
     raw : dict
@@ -123,7 +147,7 @@ class DeviceInfo:
     eis: EisLimits
     max_sample_rate: float
     io: IOInfo
-    temps: int
+    temps: tuple[TempSensor, ...]
     columns: ColumnTable = field(repr=False)
     raw: dict[str, Any] = field(repr=False)
 
@@ -148,7 +172,12 @@ class DeviceInfo:
                 serial=_typed(data, "serial", str),
                 fw_version=_typed(data, "fw_version", str),
                 protocol_version=_typed(data, "protocol_version", int),
-                cal=Calibration(_typed(cal, "valid", bool), cal.get("date"), cal.get("temp_c")),
+                cal=Calibration(
+                    _typed(cal, "valid", bool),
+                    cal.get("date"),
+                    cal.get("temp_c"),
+                    cal.get("due"),
+                ),
                 potential_range=_pair(data, "potential_range"),
                 compliance_v=_number(data, "compliance_v"),
                 current_ranges=tuple(float(i) for i in _typed(data, "current_ranges", list)),
@@ -174,7 +203,10 @@ class DeviceInfo:
                     i2c_ext=_typed(io, "i2c_ext", bool),
                     mux_channels=_typed(io, "mux_channels", int),
                 ),
-                temps=_typed(data, "temps", int),
+                temps=tuple(
+                    TempSensor(_typed(s, "name", str), _number(s, "limit_c"))
+                    for s in _typed(data, "temps", list)
+                ),
                 columns=column_table(data.get("columns")),
                 raw=data,
             )
@@ -182,6 +214,41 @@ class DeviceInfo:
             raise ProtocolError(f"INFO lacks field {exc}") from exc
         except (TypeError, ValueError, AttributeError) as exc:
             raise ProtocolError(f"invalid INFO: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class Control:
+    """What the control loop applies to the cell while the cell is on.
+
+    Attributes
+    ----------
+    mode : str
+        ``"pot"`` (potentiostatic) or ``"gal"`` (galvanostatic).
+    value : float
+        Setpoint in V or A, as it was requested.
+    current_range : int or "auto"
+        Selected current range index.
+    bandwidth : int or "auto"
+        Selected control bandwidth index.
+    """
+
+    mode: Literal["pot", "gal"]
+    value: float
+    current_range: int | Literal["auto"]
+    bandwidth: int | Literal["auto"]
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Control":
+        """Parse ``STATUS.control``; raises `KeyError` or `TypeError` if it is invalid."""
+        mode = data["mode"]
+        if mode not in ("pot", "gal"):
+            raise TypeError(f"unknown mode {mode!r}")
+        return cls(
+            mode,
+            _number(data, "value"),
+            _index_or_auto(data, "current_range"),
+            _index_or_auto(data, "bandwidth"),
+        )
 
 
 @dataclass(frozen=True)
@@ -198,12 +265,15 @@ class Status:
         The loaded or running method.
     t : float
         Time since run start in s; 0 if no run is active.
+    control : Control
+        What the cell sees, or will see when it is switched on.
     """
 
     state: str
     cell_on: bool
     method_id: int | None
     t: float
+    control: Control
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Status":
@@ -215,6 +285,7 @@ class Status:
                 _typed(data, "cell_on", bool),
                 method_id,
                 _number(data, "t"),
+                Control.from_dict(_typed(data, "control", dict)),
             )
         except (KeyError, TypeError) as exc:
             raise ProtocolError(f"invalid STATUS: {exc}") from exc

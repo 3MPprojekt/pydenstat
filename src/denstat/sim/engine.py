@@ -137,6 +137,8 @@ class SequenceRun(SimRun):
             if item.get("current_range") is not None:
                 current_range = item["current_range"]
                 self._analog.fixed_range = None if current_range == "auto" else current_range
+            if item.get("bandwidth") is not None:
+                self._analog.bandwidth = item["bandwidth"]
             return None
         if item["seg"] == "set_io":
             self._io.set(item.get("dout"), item.get("aout"))

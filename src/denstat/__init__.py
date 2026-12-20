@@ -15,7 +15,7 @@ from denstat.errors import (
     ProtocolError,
     TimeoutError,
 )
-from denstat.info import DeviceInfo, Reading, Status
+from denstat.info import Control, DeviceInfo, Reading, Status, TempSensor
 from denstat.io import IO, IOState
 from denstat.methods import Method
 from denstat.protocol import PointFlag
@@ -57,6 +57,7 @@ __all__ = [
     "BusyError",
     "Chunk",
     "ConnectionError",
+    "Control",
     "DenstatConnectionError",
     "DenstatError",
     "DenstatTimeoutError",
@@ -77,6 +78,7 @@ __all__ = [
     "Sequence",
     "SimConfig",
     "Status",
+    "TempSensor",
     "TimeoutError",
     "__version__",
     "connect",

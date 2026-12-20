@@ -12,6 +12,7 @@ import denstat
 from denstat.framing import FrameDecoder, Header, cobs_encode, crc16, encode_frame, pack_header
 from denstat.info import DeviceInfo
 from denstat.protocol import MsgType, encode_message
+from denstat.sequence import hold, set_range
 from denstat.sim import Resistor, SimConfig, SimTransport
 from denstat.transport import SerialTransport
 
@@ -70,23 +71,56 @@ class Scripted:
 # --- Simulator ----------------------------------------------------------------------
 
 
+IDLE = denstat.Control("pot", 0.0, "auto", "auto")
+
+
+def test_control_after_a_run() -> None:
+    sequence = denstat.Sequence([set_range(2, bandwidth=1), hold(0.25, 0.1)])
+    with denstat.connect(simulate=QUIET) as dev:
+        dev.run_blocking(sequence)
+        status = dev.status()
+        assert not status.cell_on
+        assert status.control == denstat.Control("pot", 0.25, 2, 1)
+        dev.run_blocking(denstat.OCP(0.1))
+        assert dev.status().control == denstat.Control("pot", 0.25, "auto", "auto")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mode": "ocp"}, {"value": None}, {"current_range": "x"}, {"bandwidth": True}],
+)
+def test_invalid_control(change: dict[str, Any]) -> None:
+    control = {"mode": "pot", "value": 0.0, "current_range": "auto", "bandwidth": 0}
+    status = {"state": "idle", "cell_on": False, "method_id": None, "t": 0.0}
+    assert denstat.Status.from_dict({**status, "control": control}).control.bandwidth == 0
+    with pytest.raises(denstat.ProtocolError, match="invalid STATUS"):
+        denstat.Status.from_dict({**status, "control": {**control, **change}})
+    with pytest.raises(denstat.ProtocolError, match="invalid STATUS"):
+        denstat.Status.from_dict(status)
+
+
 def test_end_to_end() -> None:
     with denstat.connect(simulate=QUIET) as dev:
         assert (dev.info.serial, dev.info.variant) == ("SIM-0001", "HR")
         assert dev.info.current_ranges == (12.5e-3, 1.25e-3, 125e-6, 12.5e-6)
         assert dev.info.sequence.max_method_bytes == 4000
         assert set(dev.info.techniques) == {"SEQUENCE", "EIS"}
-        assert dev.status() == denstat.Status("idle", False, None, 0.0)
+        assert dev.status() == denstat.Status("idle", False, None, 0.0, IDLE)
         assert 0 < dev.ping() < 2
         dev.set_potential(0.5)
         dev.cell(True)
         assert dev.status().cell_on
+        assert dev.status().control == denstat.Control("pot", 0.5, "auto", "auto")
         reading = dev.read(n_avg=4)
         assert pytest.approx((0.5, 0.5e-3)) == (reading.E, reading.I)
         assert (reading.current_range, reading.flags) == (1, denstat.PointFlag(0))
         dev.set_current(-1e-3, current_range=1, bandwidth=2)
         assert pytest.approx(-1.0) == dev.read().E
+        assert dev.status().control == denstat.Control("gal", -1e-3, 1, 2)
         assert dev.temperatures() == pytest.approx([25] * 4, abs=1)
+        assert dev.info.temps[0] == denstat.TempSensor("analog", 60.0)
+        assert len(dev.info.temps) == 4
+        assert (dev.info.cal.date, dev.info.cal.due) == ("2027-01-15", "2028-01-15")
 
 
 def test_variants_and_extra_techniques() -> None:
@@ -273,7 +307,8 @@ def test_device_log_and_calibration_warning(caplog: pytest.LogCaptureFixture) ->
         {"potential_range": [1.0]},
         {"heartbeat_s": True},
         {"columns": 3},
-        {"temps": True},
+        {"temps": 4},
+        {"temps": [{"name": "analog", "limit_c": None}]},
     ],
 )
 def test_invalid_info(change: dict[str, Any]) -> None:

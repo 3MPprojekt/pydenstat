@@ -150,7 +150,7 @@ with denstat.connect(simulate=True) as dev:
 
 Segments: `hold`, `ramp`, `pulse_train`, `square_train`, `ocp`, `set_range`, `set_io` and
 `wait_trigger`. To turn a waveform into a reusable technique, see
-[examples/custom_recipe.py](examples/custom_recipe.py).
+[examples/custom_recipe.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_recipe.py).
 
 ## Auxiliary I/O
 
@@ -170,13 +170,13 @@ All channels of a multiplexer are disconnected after power-up.
 
 | File | Content |
 |---|---|
-| [cv.py](examples/cv.py) | cyclic voltammetry, saving |
-| [eis.py](examples/eis.py) | impedance spectrum with live output |
-| [ca_steps.py](examples/ca_steps.py) | potential steps with live output |
-| [io_trigger.py](examples/io_trigger.py) | trigger and digital output |
-| [mux_loop.py](examples/mux_loop.py) | all channels of a multiplexer |
-| [custom_sequence.py](examples/custom_sequence.py) | own waveform with a current limit |
-| [custom_recipe.py](examples/custom_recipe.py) | own technique |
+| [cv.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/cv.py) | cyclic voltammetry, saving |
+| [eis.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/eis.py) | impedance spectrum with live output |
+| [ca_steps.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/ca_steps.py) | potential steps with live output |
+| [io_trigger.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/io_trigger.py) | trigger and digital output |
+| [mux_loop.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/mux_loop.py) | all channels of a multiplexer |
+| [custom_sequence.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_sequence.py) | own waveform with a current limit |
+| [custom_recipe.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_recipe.py) | own technique |
 
 They use the simulator unless the environment variable `DENSTAT_PORT` names a port.
 
@@ -204,5 +204,5 @@ This needs a one-time setup on PyPI: add the GitLab project as a
 ### Hardware tests
 
 With a device and nothing but a dummy cell connected, set `DENSTAT_PORT` to run the hardware
-tests too. [SPEC.md](SPEC.md) describes the protocol and the design; changes are listed in
-[CHANGELOG.md](CHANGELOG.md).
+tests too. [SPEC.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/SPEC.md) describes the protocol and the design; changes are listed in
+[CHANGELOG.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CHANGELOG.md).

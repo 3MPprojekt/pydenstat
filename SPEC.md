@@ -1,0 +1,724 @@
+# pydenstat — Specification v0.3
+
+## Changelog
+
+**v0.3** (2026-12-20)
+- Protocol: frame size limit, empty payloads, COBS edge case and handling of unknown,
+  fragmented and malformed messages defined (§4.1–4.3, §4.6.1).
+- New INFO fields `sequence.max_method_bytes`, `heartbeat_s`, optional `columns`;
+  default `sequence.max_segments` lowered from 256 to 64 (§4.4).
+- Safety: USB-loss abort, host heartbeat, `ABORT` / `CELL off` always accepted (§4.9).
+- `overtemp` event: temperature key renamed from `t` to `temp` (§4.8).
+- `pulse_train`: base first, pulse at the **end** of each period; optional `pulse_step` /
+  `n_pulses` for NPV (§5.1.1). `tag` values defined (§5.1.3).
+- `hold.t` may be null with a stop condition; sampling inheritance clarified (§5.1).
+- Recipes: `compile()` returns a `Sequence`, new `to_payload()`; CV, NPV, CCD and EIS
+  details (§5.2, §5.3, §6.3).
+- Exceptions renamed `DenstatConnectionError` / `DenstatTimeoutError`, short names kept
+  as aliases (§6.5). CI covers Python 3.10–3.14 (§8).
+
+**v0.2** — initial draft in this repository.
+
+---
+
+Open-source (MIT) Python driver for the **DenStat** isolated potentiostat/galvanostat.
+This document defines the hardware model, the USB protocol, the Python API and the
+built-in simulator. It is the single source of truth for both this driver and the
+device firmware.
+
+> Status: draft. Items marked **[TBD-HW]** must be confirmed on real hardware.
+
+---
+
+## 1. Scope
+
+**In scope (open, this repo)**
+- Discover, connect and identify devices
+- Upload a measurement method, run / abort it, stream data back
+- Manual control (cell on/off, set potential/current, single readings)
+- Auxiliary I/O: digital in/out, analog out, trigger, multiplexer channel select
+- Read-only device info, calibration status and temperatures
+- A simulator that speaks the same protocol (`simulate=True`)
+- Data export (CSV + JSON metadata)
+
+**Out of scope (closed, not in this repo — do not implement)**
+- Writing calibration, firmware update / bootloader, factory commands
+- GUI, EIS fitting, peak analysis, reports
+- Message type range `0xE0–0xFF` is reserved for vendor commands; the driver must
+  never send them and must ignore them if received.
+
+---
+
+## 2. Hardware model (what the driver needs to know)
+
+All values below are reported by the device in `INFO` (§4.4). The driver must use
+the reported values for validation, never hard-coded ones. The numbers here are the
+v1 hardware defaults, used by the simulator.
+
+| Property | v1 value |
+|---|---|
+| Model | `DenStat` |
+| Variants | `HR`, `LR`, `WR` |
+| Electrodes | WE, SE (WE sense), RE (with driven guard), CE, GND |
+| Modes | potentiostat, galvanostat |
+| Applied potential range | −5.0 … +5.0 V (WE vs RE) |
+| Setpoint resolution | 16-bit DAC, ≈153 µV |
+| Compliance (CE) | ±12 V **[TBD-HW]** (±11 V if LDOs lowered) |
+| Current ranges | 4 per variant, see below |
+| Current measurement | full scale ±FS per range, 12-bit ADC + oversampling |
+| Control bandwidth settings | 4 (index 0 = slowest … 3 = fastest) |
+| EIS frequency range | 10 mHz … 100 kHz **[TBD-HW]** |
+| EIS AC amplitude | ≤ 33 mV peak |
+| Isolation | 1 kV (USB/IO side ↔ measurement side) |
+| Temperature sensors | 4 (°C) |
+| Aux I/O | 4 digital out, 4 digital in, 1 analog out (0–5 V), trigger in/out (SMA), RS-485, external I²C |
+
+**Current ranges (full scale, ±A):**
+
+| Variant | Range 0 | Range 1 | Range 2 | Range 3 |
+|---|---|---|---|---|
+| HR | 12.5e-3 | 1.25e-3 | 125e-6 | 12.5e-6 |
+| LR | 1.25e-3 | 125e-6 | 12.5e-6 | 1.25e-6 |
+| WR | 12.5e-3 | 1.25e-3 | 12.5e-6 | 1.25e-6 |
+
+Range index 0 is always the largest current.
+
+### 2.1 Conventions (mandatory everywhere)
+- **SI units only** in the API, protocol and files: V, A, s, Hz, Ω, °C.
+- **Potential** = E(WE) − E(RE).
+- **Current sign: IUPAC** — anodic (oxidation) current is positive.
+- **Impedance**: Z = Ũ/Ĩ, `Z_im` reported with its true sign (capacitive → negative).
+  Nyquist plots conventionally show −Z_im; that is a plotting concern only.
+- **AC amplitude** is given as **peak** voltage (not RMS).
+- Calibration and range scaling are applied **in firmware**; the device streams
+  calibrated physical values. The driver never sees raw ADC counts.
+
+---
+
+## 3. Transport
+
+- USB Full-Speed CDC-ACM (virtual serial port). Baud rate is ignored by the device.
+- Discovery: match USB VID/PID **[TBD-HW: placeholder VID 0x0483 / PID 0x5740]**
+  and the USB product string `DenStat`. Allow explicit `port=` override.
+- One host connection at a time.
+
+---
+
+## 4. Protocol
+
+### 4.1 Framing
+Every message is one frame:
+
+```
+COBS( header | payload | crc16 ) 0x00
+```
+
+- **COBS** encoding, frames delimited by a single `0x00` byte. If the data ends on a full
+  254-byte non-zero run, the encoder emits no trailing `0x01` code; decoders accept both
+  forms. Empty frames (consecutive delimiters) are skipped silently.
+- **header** (little-endian, 5 bytes):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ver` | u8 | protocol version, `1` |
+| `type` | u8 | message type (§4.3) |
+| `seq` | u16 | host: incrementing per request; device: echoes request `seq` in replies, own counter for unsolicited messages |
+| `flags` | u8 | bit0 = more fragments follow (reserved, unused in v1; such frames are dropped with a warning). Other bits: send 0, ignore on receipt |
+
+- **crc16**: CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, xorout 0)
+  over header + payload, appended little-endian.
+- Max decoded frame size: 4096 bytes including header and CRC, i.e. payload ≤ 4089 bytes.
+  Encoders must refuse larger frames; receivers drop them.
+- Frames with bad CRC or unknown `ver` are dropped; the driver logs a warning. If no
+  valid `INFO` arrives on connect but a frame with a valid CRC and another `ver` was
+  seen, the driver raises `ProtocolError` naming both versions instead of a timeout.
+
+### 4.2 Payload encoding
+- **Control messages** (commands, replies, events, info): **MessagePack** map with
+  string keys.
+- **Data blocks** (`DATA`): packed binary (§4.6) for throughput.
+- An empty payload (shown as "—" in §4.3) is sent as zero bytes. Receivers treat zero
+  bytes and an empty map alike, as `{}`.
+
+### 4.3 Message types
+
+Host → device:
+
+| Type | Name | Payload | Reply |
+|---|---|---|---|
+| 0x01 | `GET_INFO` | — | `INFO` |
+| 0x02 | `GET_STATUS` | — | `STATUS` |
+| 0x03 | `PING` | — | `ACK` |
+| 0x10 | `CELL` | `{"on": bool}` | `ACK`/`NACK` |
+| 0x11 | `MANUAL_SET` | `{"mode": "pot"\|"gal", "value": float, "current_range": int\|"auto", "bandwidth": int\|"auto"}` | `ACK`/`NACK` |
+| 0x12 | `READ` | `{"n_avg": int}` | `READING` |
+| 0x20 | `METHOD_LOAD` | method map (§5) | `ACK {"method_id": int, "est_duration": float\|null, "est_points": int\|null}` (null = unbounded) / `NACK` |
+| 0x21 | `RUN` | `{"method_id": int}` | `ACK`, then `DATA`/`EIS_POINT`/`EVENT`, then `DONE` |
+| 0x22 | `ABORT` | — | `ACK`, then `DONE {"reason": "aborted"}`; if no run is active, `ACK` only (§4.9) |
+| 0x30 | `IO_SET` | `{"dout": [bool×4]?, "aout": float?}` | `ACK`/`NACK` |
+| 0x31 | `IO_GET` | — | `IO_STATE` |
+| 0x32 | `TRIGGER_CFG` | `{"out_on_start": bool, "out_pulse_s": float, "in_start": bool, "in_edge": "rising"\|"falling"}` | `ACK`/`NACK` |
+| 0x33 | `MUX_SELECT` | `{"channel": int\|null}` (null = all open) | `ACK`/`NACK` |
+| 0x40 | `GET_TEMPS` | — | `TEMPS` |
+
+Device → host:
+
+| Type | Name | Payload |
+|---|---|---|
+| 0x81 | `ACK` | map (may be empty) |
+| 0x82 | `NACK` | `{"code": int, "msg": str}` (§4.7) |
+| 0x83 | `INFO` | §4.4 |
+| 0x84 | `STATUS` | `{"state": "idle"\|"loaded"\|"running"\|"error", "cell_on": bool, "method_id": int\|null, "t": float}` |
+| 0x85 | `READING` | `{"E": float, "I": float, "E_ce": float, "current_range": int, "flags": int}` |
+| 0x86 | `IO_STATE` | `{"dout": [bool×4], "din": [bool×4], "aout": float, "trig_in": bool}` |
+| 0x87 | `TEMPS` | `{"t": [float×4]}` |
+| 0x90 | `DATA` | packed block, §4.6 |
+| 0x91 | `EIS_POINT` | §4.6.2 |
+| 0x92 | `EVENT` | `{"t": float, "kind": str, ...}` (§4.8) |
+| 0x93 | `DONE` | `{"method_id": int, "reason": "completed"\|"aborted"\|"error"\|"compliance"\|"overtemp"\|"disconnected", "n_points": int, "msg": str?}` |
+| 0x9F | `LOG` | `{"level": "debug"\|"info"\|"warn", "msg": str}` |
+
+Request/response: the driver waits for the reply with matching `seq`
+(timeout 2 s default; `METHOD_LOAD` 5 s). Unsolicited messages (`DATA`, `EIS_POINT`,
+`EVENT`, `DONE`, `LOG`) may arrive at any time and are dispatched to the active run.
+Since the device's own counter can coincide with a request `seq`, a frame is a reply only
+if its type is in `0x81–0x8F` **and** its `seq` matches.
+
+Received messages of an unknown type are dropped with a warning. Received vendor types
+(`0xE0–0xFF`) are ignored (debug log); the encoder must refuse to build them.
+
+### 4.4 INFO
+```json
+{
+  "model": "DenStat", "hw_rev": "A", "variant": "HR", "serial": "DS-000123",
+  "fw_version": "0.1.0", "protocol_version": 1,
+  "cal": {"valid": true, "date": "2027-01-15", "temp_c": 23.4},
+  "potential_range": [-5.0, 5.0],
+  "compliance_v": 12.0,
+  "current_ranges": [0.0125, 0.00125, 0.000125, 0.0000125],
+  "bandwidth_settings": 4,
+  "techniques": {
+    "SEQUENCE": {"schema": "builtin/sequence/1"},
+    "EIS": {"params": {
+      "E_dc":            {"type": "float|str", "unit": "V", "min": -5.0, "max": 5.0, "enum": ["ocp"]},
+      "amplitude":       {"type": "float", "unit": "V", "min": 0.0001, "max": 0.033, "default": 0.01},
+      "f_start":         {"type": "float", "unit": "Hz", "min": 0.01, "max": 100000.0},
+      "f_end":           {"type": "float", "unit": "Hz", "min": 0.01, "max": 100000.0},
+      "points_per_decade": {"type": "int", "min": 1, "max": 50, "default": 10},
+      "min_cycles":      {"type": "int", "min": 1, "max": 1000, "default": 3},
+      "min_t_per_point": {"type": "float", "unit": "s", "min": 0.0, "default": 0.0},
+      "t_equilibrate":   {"type": "float", "unit": "s", "min": 0.0, "default": 0.0}
+    }, "output": "eis_point"}
+  },
+  "sequence": {"max_segments": 64, "max_loop_depth": 4, "max_stop_conditions": 4,
+               "max_method_bytes": 4000},
+  "heartbeat_s": 3.0,
+  "eis": {"f_min": 0.01, "f_max": 100000.0, "amp_max": 0.033},
+  "max_sample_rate": 10000.0,
+  "io": {"dout": 4, "din": 4, "aout": [0.0, 5.0], "trigger": true, "rs485": true, "i2c_ext": true, "mux_channels": 0},
+  "temps": 4
+}
+```
+`mux_channels` is 0 when no multiplexer is attached.
+
+`sequence.max_method_bytes` limits the MessagePack-encoded `METHOD_LOAD` payload of any
+technique, including `meta`. The driver checks the encoded size and raises
+`ParameterError` stating actual and allowed size. It applies in addition to
+`max_segments`: a method can hit the byte limit first.
+
+`heartbeat_s` is the device's heartbeat timeout during a run (§4.9).
+
+`columns` (optional, absent = none) announces extra DATA columns, see §4.6.1.
+
+**Technique schemas.** `techniques` maps each *firmware-native* technique name to
+either a reference to a built-in schema (`"schema": "builtin/<name>/<version>"`,
+known to the driver) or an inline parameter schema (`"params"`). Inline schema
+field keys: `type` (`float`, `int`, `bool`, `str`, `list`, or `a|b` unions), `unit`,
+`min`, `max`, `enum`, `default`, `required` (default true if no `default`), `doc`.
+`output` is `"data"` (DATA blocks, default) or `"eis_point"`.
+The driver must be able to validate and run any technique described inline, even
+one it has no dedicated class for (§6.3, generic `Method`). Future firmware adds
+techniques here without requiring a driver release.
+
+### 4.5 Flags bitfield (u16), used in `DATA`, `READING`
+| Bit | Meaning |
+|---|---|
+| 0 | current overload (> FS of active range) |
+| 1 | potential out of range |
+| 2 | compliance limit reached (CE saturated) |
+| 3 | range changed at this point |
+| 4 | trigger-in seen |
+| 5 | point excluded from analysis (e.g. settling after range change) |
+
+### 4.6 Data blocks
+
+#### 4.6.1 `DATA` (0x90), little-endian
+```
+u16  method_id
+u32  block_index        # starts at 0, increments by 1; gaps = lost data
+u16  n_points
+u8   n_cols
+u8   col_id[n_cols]
+...  column data, column-major, each column n_points of its dtype
+```
+Column ids and dtypes:
+
+| id | name | dtype | unit |
+|---|---|---|---|
+| 0 | `t` | float64 | s since run start |
+| 1 | `E` | float32 | V, measured WE vs RE |
+| 2 | `I` | float32 | A |
+| 3 | `E_set` | float32 | V, applied setpoint (pot mode) |
+| 4 | `I_set` | float32 | A, applied setpoint (gal mode) |
+| 5 | `E_ce` | float32 | V, counter electrode voltage (compliance monitor) |
+| 6 | `current_range` | uint8 | index |
+| 7 | `flags` | uint16 | §4.5 |
+| 8 | `cycle` | uint16 | CV cycle / step index; not sent by `SEQUENCE`, derived in the driver from `loop` and `segment` |
+| 9 | `I_fwd` | float32 | A, end of pulse (DPV/NPV) or forward half-cycle (SWV) |
+| 10 | `I_rev` | float32 | A, base just before the pulse (DPV/NPV) or reverse half-cycle (SWV) |
+| 11 | `Q` | float64 | C, charge integrated since run start |
+| 12 | `segment` | uint16 | index of the SEQUENCE segment that produced the point |
+| 13 | `loop` | uint16 | iteration count of the innermost active loop |
+| 14 | `tag` | uint8 | sample tag (§5.1.3): 0 = none, 1 = pulse/forward, 2 = base/reverse |
+
+Ids 15–127 are reserved for future standard columns; 128–255 for device-specific
+columns. Both are announced in `INFO.columns`
+(`{"<id>": {"name": str, "dtype": str, "unit": str}}`, id as decimal string).
+Allowed dtypes: `float32`, `float64`, `uint8`, `uint16`, `uint32`, `int8`, `int16`, `int32`.
+The driver decodes any column whose dtype it knows from either table. Announcements for
+ids 0–14, with an unknown dtype, or reusing the name of another column are ignored with
+a warning.
+
+Each technique defines which columns it sends (§5). The driver must accept any
+column set. A column id with no known dtype makes the block undecodable: drop the
+block, record a `data_gap` event and warn. The dropped block's `block_index` counts as
+received, so it is reported as one gap, not two.
+
+A block whose length does not match its header exactly, or that repeats a column id, is
+malformed (`ProtocolError` in the codec) and handled the same way. `n_points = 0` is valid.
+
+#### 4.6.2 `EIS_POINT` (0x91), MessagePack
+```json
+{"index": 0, "f": 1000.0, "Z_re": 101.2, "Z_im": -15.9, "E_dc": 0.2, "I_dc": 1.2e-6,
+ "E_ac": 0.0099, "I_ac": 9.7e-5, "current_range": 1, "n_cycles": 20, "t": 12.3, "flags": 0}
+```
+`E_ac`/`I_ac` are measured peak amplitudes. `|Z|` and phase are derived in the driver.
+
+### 4.7 Error codes (`NACK.code`)
+| Code | Name |
+|---|---|
+| 1 | `BAD_FRAME` |
+| 2 | `UNKNOWN_TYPE` |
+| 3 | `BAD_PARAM` (msg names the parameter) |
+| 4 | `OUT_OF_RANGE` |
+| 5 | `BUSY` (method running) |
+| 6 | `NOT_LOADED` |
+| 7 | `UNSUPPORTED` (technique/feature not available on this device) |
+| 8 | `HW_FAULT` |
+| 9 | `OVERTEMP` |
+| 10 | `CAL_INVALID` (reserved; never used to reject a measurement. The driver warns on connect if `INFO.cal.valid` is false) |
+
+### 4.8 Events (`EVENT.kind`)
+`range_change {"from": int, "to": int}`, `overload`, `compliance`, `cycle_start {"cycle": int}`,
+`step_start {"step": int}`, `eis_freq_start {"index": int, "f": float}`, `trigger_in`,
+`cell_on`, `cell_off`, `overtemp {"sensor": int, "temp": float}` (°C),
+`segment_start {"segment": int, "label": str?}`, `loop_iter {"loop": int, "iter": int}`,
+`stop_condition {"segment": int, "condition": int, "action": str}`.
+`t` in every event is the time since run start. `cycle_start` and `step_start` are reserved
+for future native techniques; `SEQUENCE` does not emit them.
+Unknown event kinds are kept in the result and passed to the user unchanged.
+
+### 4.9 Safety requirements (firmware and driver)
+Firmware (and simulator):
+- **USB loss**: on USB disconnect, reset or suspend during a run, abort the run and open
+  the cell. The resulting `DONE {"reason": "disconnected"}` is normally lost; that is fine.
+- **Heartbeat**: if no valid frame arrives from the host for `INFO.heartbeat_s` (default
+  3 s) during a run, abort and open the cell, `DONE` reason `"disconnected"`.
+- `ABORT` and `CELL {"on": false}` are always accepted, never answered with `BUSY`.
+  `CELL {"on": false}` during a run also aborts it. `PING` is also accepted during a run.
+- An abort always opens the cell, regardless of `cell_off_at_end`.
+
+Driver:
+- During a run, send `PING` at least every 1 s (every `heartbeat_s / 3` if that is
+  shorter), from a background thread, so a slow consumer of `run()` cannot stall it.
+- On any exception or `KeyboardInterrupt` during a run, send `ABORT`, then
+  `CELL {"on": false}`, before propagating.
+
+---
+
+## 5. Methods
+
+### 5.0 Architecture
+The firmware implements only a few **native techniques**:
+
+| Native technique | Purpose |
+|---|---|
+| `SEQUENCE` | generic waveform engine: segments, loops, sampling rules, stop conditions (§5.1) |
+| `EIS` | potentiostatic impedance (sine excitation + demodulation) (§5.3) |
+
+Every classic technique (OCP, CA, CP, LSV, CV, DPV, SWV, NPV, …) is a **recipe in the
+driver** that compiles to a `SEQUENCE` (§5.2). New techniques requested by users are
+therefore normally a driver release only, with no firmware update. Future firmware
+may add more native techniques; they are announced with a schema in `INFO.techniques`
+(§4.4) and the driver can run them generically.
+
+`METHOD_LOAD` payload:
+```json
+{
+  "technique": "SEQUENCE",          // a native technique name from INFO.techniques
+  "params": { ... },
+  "common": {
+    "current_range": "auto",        // or int index
+    "auto_range_min": 1,            // optional: lowest-current range allowed in auto
+    "bandwidth": "auto",            // or 0..3
+    "cell_off_at_end": true,
+    "trigger": {"wait_in": false, "pulse_out": false},
+    "mux_channel": null
+  },
+  "meta": {"recipe": "CV", "recipe_version": 1, "recipe_params": { ... }}  // informational, echoed into results
+}
+```
+All times in s, potentials in V (vs RE), currents in A, rates in V/s, charge in C.
+
+### 5.1 `SEQUENCE` (schema `builtin/sequence/1`)
+
+```json
+{
+  "mode": "pot",                    // initial control mode: "pot" | "gal"
+  "columns": [0, 1, 2, 3, 6, 7, 12],// DATA columns to stream (§4.6.1)
+  "items": [ <segment | loop>, ... ]
+}
+```
+
+#### 5.1.1 Segments
+Every segment has `"seg"` (kind), optional `"label"` (str, echoed in `segment_start`),
+optional `"mode"` (`"pot"`/`"gal"`, switches control mode at segment start),
+optional `"record"` (bool, default true; false = conditioning, no data),
+optional `"sample"` (§5.1.3) and optional `"stop"` (§5.1.4).
+
+| `seg` | Fields | Behaviour |
+|---|---|---|
+| `hold` | `value`, `t` | hold E (pot) or I (gal) at `value` for `t`. `t: null` = until a stop condition fires (requires `stop`) |
+| `ramp` | `from`, `to`, `rate`, `step` | staircase ramp from `from` to `to`, increment `step` (sign follows direction), at `rate` (V/s or A/s). `from: null` = continue from current value |
+| `pulse_train` | `base_from`, `base_to`, `base_step`, `pulse`, `t_pulse`, `t_period`, `pulse_step?`, `n_pulses?` | staircase of base values; each period holds `base` for `t_period − t_pulse`, then applies `base + pulse` for the final `t_pulse`. `pulse_step` (signed, default 0) is added to `pulse` after every period. `n_pulses` sets the number of periods and is required if `base_step` is 0; otherwise it follows from the staircase. Covers DPV/NPV-style waveforms |
+| `square_train` | `base_from`, `base_to`, `base_step`, `amplitude`, `frequency` | Osteryoung square wave: on each base level, forward half-cycle at `base + amplitude`, reverse at `base − amplitude` |
+| `ocp` | `t` | open circuit (cell relay open or CE high-Z, **[TBD-HW]**), measure E only |
+| `set_io` | `dout: [bool\|null ×4]`, `aout: float\|null`, `trigger_pulse_s: float\|null` | zero-duration: change aux outputs (null = unchanged) |
+| `wait_trigger` | `edge`, `timeout` | pause (holding current value) until trigger in; `timeout` 0 = forever |
+| `set_range` | `current_range`, `bandwidth` | zero-duration: change range/bandwidth (`"auto"` allowed) |
+
+#### 5.1.2 Loops
+```json
+{"loop": 3, "label": "cycles", "items": [ <segment | loop>, ... ]}
+```
+`loop: 0` = repeat until a stop condition with action `"end_loop"` or `"end"` fires.
+Nesting depth ≤ `INFO.sequence.max_loop_depth`. Total segments after expansion of
+loops is not limited; the *description* is limited to `INFO.sequence.max_segments` and
+`INFO.sequence.max_method_bytes`.
+
+#### 5.1.3 Sampling
+```json
+"sample": {"interval": 0.01}                       // periodic, s
+"sample": {"per_step": "end", "avg": 0.2}          // ramps/trains: one point per step,
+                                                   // averaging the last 20 % of each step
+"sample": {"points": ["pulse_end", "base_end"], "avg": 0.2}   // pulse/square trains
+```
+- `per_step`: `"end"` | `"start"` | `"all"` (all ADC samples, decimated to `max_sample_rate`).
+- For `pulse_train` / `square_train` the device emits one row per period with
+  `I_fwd` and `I_rev` samples and `I = I_fwd − I_rev`. For `pulse_train`, `I_rev` is the
+  base sampled just before the pulse and `I_fwd` the end of the pulse.
+- If `"points"` is given, the device instead emits one row per listed sample, with `I` the
+  sampled current and `tag` 1 = pulse/forward (`"pulse_end"`) or 2 = base/reverse
+  (`"base_end"`). `tag` is 0 for all other rows.
+- If omitted: segment inherits the previous segment's sampling; first segment
+  default `{"interval": 0.01}`. `hold` and `ocp` have no steps: they inherit the most
+  recent `interval` instead (or the default), and an explicit `per_step` or `points` on
+  them is invalid.
+
+#### 5.1.4 Stop conditions
+```json
+"stop": [{"if": "I", "op": ">", "value": 1e-3, "action": "next"},
+         {"if": "Q", "op": ">=", "value": 0.5, "action": "end"}]
+```
+- `if`: `"E"`, `"I"`, `"Q"` (charge since run start), `"Q_seg"` (charge in this
+  segment), `"t_seg"`, `"E_ce"`, `"dEdt"`, `"dIdt"`, `"din0"`…`"din3"`.
+- `op`: `>`, `>=`, `<`, `<=`.
+- `action`: `"next"` (go to next item), `"end_loop"` (leave innermost loop),
+  `"end"` (finish run, reason `"completed"`), `"abort"` (finish, reason `"error"`).
+- Up to `INFO.sequence.max_stop_conditions` per segment; evaluated on every ADC sample
+  (not only recorded points). A fired condition emits a `stop_condition` event.
+
+### 5.2 Driver recipes
+Each recipe is a driver class that compiles to a `Sequence` (§6.3). Reference definitions:
+
+| Recipe | Parameters | Compiles to |
+|---|---|---|
+| `OCP` | `t_run`, `t_interval` | `ocp(t_run)`, sample interval |
+| `CA` | `steps: [(E, t)]`, `t_interval` | one `hold` per step (pot) |
+| `CP` | `steps: [(I, t)]`, `t_interval`, `E_limits` | `hold` per step (gal) + stop on E outside limits (`action: "end"`) |
+| `LSV` | `E_begin`, `E_end`, `scan_rate`, `E_step` | `ramp`, `per_step: "end"` |
+| `CV` | `E_begin`, `E_vertex1`, `E_vertex2`, `scan_rate`, `E_step`, `n_cycles`, `E_end?` | loop `n_cycles` × [`ramp` → v1, `ramp` → v2, `ramp` → begin]; last leg ends at `E_end` if given (compiled as a loop of `n_cycles − 1` plus the last cycle written out) |
+| `DPV` | `E_begin`, `E_end`, `E_step`, `E_pulse`, `t_pulse`, `scan_rate` | `pulse_train` with `t_period = E_step/scan_rate` |
+| `SWV` | `E_begin`, `E_end`, `E_step`, `amplitude`, `frequency` | `square_train` |
+| `NPV` | `E_base`, `E_begin`, `E_end`, `E_step`, `t_pulse`, `t_period` | `pulse_train` with `base_step` 0, `pulse = E_begin − E_base`, `pulse_step` = ±`E_step`, `n_pulses` from the range |
+| `CCD` (galvanostatic charge–discharge) | `I_charge`, `I_discharge`, `E_max`, `E_min`, `n_cycles`, `t_rest` | loop: `hold`(gal, +I) stop E≥E_max → `hold` rest → `hold`(gal, −I) stop E≤E_min → rest. Both currents are given as positive magnitudes; charge/discharge holds use `t: null`; rest is a 0 A hold, omitted if `t_rest` is 0 |
+| `PAD` (pulsed amperometric detection) | `[(E, t, sample?)]`, `n_repeats` | loop of `hold`s, sampling only flagged steps |
+
+Common recipe options (all recipes): `current_range`, `bandwidth`, `pretreatment`
+(list of `(E, t)` → `hold`s with `record: false`), `equilibration_t` (`hold` at the
+first value, `record: false`), `cell_off_at_end`, `trigger`, `mux_channel`.
+
+Rules:
+- For CV, if `E_end` is omitted the last cycle ends at `E_begin`.
+- For DPV/SWV/NPV `I` = `I_fwd − I_rev`.
+- The **driver validates** recipe parameters (fast, clear error messages) and then
+  validates the compiled SEQUENCE against `INFO` (potential window, current ranges,
+  `max_segments`, `max_method_bytes`, loop depth, `interval ≥ 1/max_sample_rate`,
+  `rate/step ≤ max_sample_rate`). The firmware validates again and may `NACK`.
+- Galvanostatic segments require a fixed `current_range` (not `"auto"`) and
+  |I| ≤ full scale of that range.
+- Recipe name and parameters go into `meta` so results record what the user asked
+  for, not only the compiled sequence.
+
+### 5.3 `EIS` (native)
+Params per the `INFO.techniques.EIS.params` schema: `E_dc` (float or `"ocp"`),
+`amplitude` (V peak), `f_start`, `f_end`, `points_per_decade`, `min_cycles`,
+`min_t_per_point`, `t_equilibrate`. Frequencies are log-spaced from `f_start` to `f_end`
+(either direction). Output: `EIS_POINT` messages. Future `GEIS` (galvanostatic) uses
+the same output and would be announced in `INFO.techniques`.
+`EIS` does not support the recipe options `pretreatment` and `equilibration_t`; setting
+them raises `ParameterError`. Use `t_equilibrate`.
+
+---
+
+## 6. Python API
+
+Package: `pydenstat`, import name `denstat`. Python ≥ 3.10.
+Dependencies: `pyserial`, `numpy`, `msgpack`. Optional: `pandas` (for `to_dataframe`).
+Pure Python, no compiled extensions.
+
+### 6.1 Top level
+```python
+import denstat
+
+denstat.list_devices() -> list[DeviceDescriptor]      # port, serial, variant (via INFO)
+denstat.connect(port: str | None = None, *, simulate: bool | SimConfig = False,
+                timeout: float = 2.0) -> Device       # None = first found
+```
+
+### 6.2 Device
+```python
+class Device:                     # also a context manager (closes, cell off)
+    info: DeviceInfo              # parsed INFO (dataclass)
+    def status(self) -> Status
+    def ping(self) -> float       # round-trip seconds
+    def cell(self, on: bool) -> None
+    def set_potential(self, E: float, *, current_range="auto", bandwidth="auto") -> None
+    def set_current(self, I: float, *, current_range: int, bandwidth="auto") -> None
+    def read(self, n_avg: int = 1) -> Reading
+    def temperatures(self) -> list[float]
+
+    def run(self, method: Method) -> Iterator[Chunk]       # load + run, yields as data arrives
+    def run_blocking(self, method: Method, *, progress: Callable[[Chunk], None] | None = None) -> Result
+    def start(self, method: Method) -> RunHandle            # non-blocking, background thread
+    def abort(self) -> None
+    @property
+    def last_result(self) -> Result | None
+
+    io: IO                        # .dout, .din, .aout, .trigger_cfg(...), .mux_select(ch)
+    def close(self) -> None
+```
+- `run()` is a generator; breaking out of the loop aborts the run.
+- `Ctrl+C` during a run must send `ABORT` and turn the cell off before re-raising.
+- All public methods are thread-safe (one internal lock per device, held per
+  request/reply, never for a whole run, so `abort()` works from any thread).
+
+### 6.3 Methods (dataclasses with validation)
+Three layers, all producing a `Method` that `Device.run()` accepts:
+
+**a) Recipes** — dataclasses for the classic techniques (§5.2):
+```python
+denstat.OCP(t_run, t_interval=0.1)
+denstat.CA(steps=[(E, t), ...], t_interval=0.01, **common)
+denstat.CP(steps=[(I, t), ...], t_interval=0.01, E_limits=(-5, 5), current_range=..., **common)
+denstat.LSV(E_begin, E_end, scan_rate, E_step=0.001, **common)
+denstat.CV(E_begin, E_vertex1, E_vertex2, scan_rate, E_step=0.001, n_cycles=1, E_end=None, **common)
+denstat.DPV(E_begin, E_end, E_step, E_pulse, t_pulse, scan_rate, **common)
+denstat.SWV(E_begin, E_end, E_step, amplitude, frequency, **common)
+denstat.NPV(E_base, E_begin, E_end, E_step, t_pulse, t_period, **common)
+denstat.CCD(I_charge, I_discharge, E_max, E_min, n_cycles=1, t_rest=0.0, current_range=..., **common)
+denstat.PAD(steps=[(E, t, sample), ...], n_repeats=1, **common)
+denstat.EIS(E_dc, amplitude, f_start, f_end, points_per_decade=10, min_cycles=3,
+            min_t_per_point=0.0, t_equilibrate=0.0, **common)
+# common: current_range="auto", bandwidth="auto", pretreatment=None,
+#         equilibration_t=0.0, cell_off_at_end=True, trigger=None, mux_channel=None
+```
+Each recipe has `.compile(info) -> Sequence`. Every `Method` has `.to_payload(info) -> dict`
+returning the native `METHOD_LOAD` payload.
+
+**b) Sequence builder** — for anything not covered by a recipe:
+```python
+from denstat.sequence import Sequence, hold, ramp, pulse_train, ocp, loop, stop, sample
+
+seq = Sequence(mode="pot", columns=["t", "E", "I", "current_range", "flags", "segment"], items=[
+    hold(0.0, t=5, record=False, label="condition"),
+    loop(10, [
+        ramp(None, 0.8, rate=0.1, step=0.001, sample=sample(per_step="end")),
+        hold(0.8, t=2, stop=[stop("I", ">", 1e-3, "end")]),
+        ramp(None, 0.0, rate=0.1, step=0.001),
+    ], label="cycles"),
+], current_range="auto")
+dev.run(seq)
+```
+Columns may be given by name; the builder maps them to ids.
+
+**c) Generic method** — for a native technique the driver has no class for:
+```python
+denstat.Method("NEWTECH", params={...}, **common)    # validated against INFO schema
+```
+
+**Extension point.** Recipes are registered in a registry:
+```python
+@denstat.register_recipe("MYTECH", version=1)
+@dataclass
+class MyTech(denstat.Recipe):
+    ...
+    def compile(self, info: DeviceInfo) -> Sequence: ...
+```
+Built-in recipes use the same mechanism. `denstat.recipes()` lists them;
+`Method.from_dict()` uses the registry so saved methods of any registered recipe reload.
+
+Common to all:
+- `Method.validate(info: DeviceInfo)` raises `denstat.ParameterError` with a clear message
+  (recipe-level checks first, then the compiled native payload against INFO / schema).
+- `Method.to_dict()` / `Method.from_dict()` round-trip; methods can be saved as JSON
+  (recipe name + params, not the compiled sequence).
+- `Method.estimate(info)` → `(duration_s, n_points)` computed locally from the compiled
+  sequence (loops with `loop: 0` or stop conditions → upper bound or `None`).
+
+### 6.4 Results
+```python
+@dataclass
+class Chunk:          # one DATA block or EIS point, for live plotting
+    columns: dict[str, np.ndarray]
+    events: list[Event]
+
+class Result:
+    method: Method
+    info: DeviceInfo
+    started_at: datetime; finished_at: datetime
+    reason: str                       # DONE.reason
+    data: dict[str, np.ndarray]       # concatenated columns
+    events: list[Event]
+    def to_dataframe(self) -> "pandas.DataFrame"
+    def save(self, path) -> None      # writes <path>.csv + <path>.json
+    @classmethod
+    def load(cls, path) -> "Result"
+```
+- For EIS, `data` has `f, Z_re, Z_im, Z_abs, phase_deg, E_dc, I_dc, E_ac, I_ac, current_range, flags`.
+- **File format**: CSV with a header row of column names (SI units in the header,
+  e.g. `t [s]`), plus a JSON sidecar containing method, device info, calibration
+  status, timestamps (ISO 8601, UTC), driver version, events, and `"format": "denstat-result/1"`.
+- Lost data (gap in `block_index`) → warning + event `data_gap` in the result.
+
+### 6.5 Exceptions
+`DenstatError` (base) → `DenstatConnectionError`, `DenstatTimeoutError`, `ProtocolError`,
+`DeviceError` (has `.code`, `.msg` from NACK), `ParameterError`, `BusyError`.
+
+`DenstatConnectionError` and `DenstatTimeoutError` also inherit from the Python builtins
+`ConnectionError` and `TimeoutError`. `denstat.ConnectionError` and `denstat.TimeoutError`
+are aliases for them; driver code and docs use the long names.
+
+---
+
+## 7. Simulator
+
+`denstat.connect(simulate=True)` returns a normal `Device` whose transport is an
+in-process fake that implements this protocol byte-for-byte (frames, COBS, CRC,
+MessagePack, packed `DATA`). The same driver code path is used as with hardware.
+
+```python
+denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e-6),
+                  noise_rel=1e-3, noise_abs=1e-9, speed=0.0, seed=0)
+```
+- `speed=0` → as fast as possible; `speed=1` → real time.
+- Cell models (`denstat.sim`): `Resistor(R)`, `RC(R, C)` (series), `Randles(Rs, Rct, Cdl)`,
+  `RedoxCouple(E0, n=1, c=1e-3, D=1e-9, A=1e-5, k0=1e-2, alpha=0.5, Rs=0, Cdl=0)` for
+  CV/LSV/DPV/SWV/CA via a simple 1-D finite-difference diffusion simulation (Butler–Volmer).
+- EIS on any model uses its analytic impedance plus noise.
+- The simulator must emulate: range limits and overload flag, auto-ranging with
+  `range_change` events, compliance limit, `BUSY`, `ABORT`, `NACK` on invalid params, and
+  the §4.9 safety rules. The heartbeat timeout runs on wall-clock time at any `speed`;
+  `SimConfig(heartbeat_s=3.0)` sets it for tests.
+- The simulator implements the **native** techniques only (`SEQUENCE` with all segment
+  kinds, loops, sampling modes and stop conditions; `EIS`) — exactly like the firmware.
+  Recipes are never special-cased in the simulator. This guarantees recipes are tested
+  through the same path as on hardware.
+- `SimConfig(extra_techniques={...})` lets tests announce an extra native technique
+  with an inline schema, to test the generic `Method` path.
+- `INFO` returns the §4.4 example adapted to the chosen variant, `serial="SIM-0001"`.
+
+---
+
+## 8. Project layout & tooling
+```
+pydenstat/
+  pyproject.toml          # hatchling, MIT, name="pydenstat"
+  src/denstat/
+    __init__.py           # public API re-exports, __version__
+    transport.py          # serial port + fake transport interface
+    framing.py            # COBS, CRC16, header pack/unpack
+    protocol.py           # message types, msgpack encode/decode, DATA block parser
+    device.py             # Device, RunHandle, IO
+    methods.py            # Method base, generic Method, validation, schema checker
+    sequence.py           # SEQUENCE builder (segments, loops, sample, stop)
+    recipes/              # one module per recipe + registry (__init__.py)
+    results.py            # Chunk, Result, save/load
+    info.py               # DeviceInfo, Status, Reading dataclasses
+    errors.py
+    discovery.py          # list_devices
+    sim/                  # simulator: device.py, models.py
+  tests/                  # pytest
+  examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
+                          # custom_sequence.py, custom_recipe.py
+  README.md
+  LICENSE                 # MIT
+```
+- `ruff` (lint + format), `mypy --strict` on `src/`, `pytest` with coverage ≥ 85 %.
+- Type hints everywhere; docstrings (NumPy style) on all public API.
+- Hardware tests marked `@pytest.mark.hardware`, skipped unless `DENSTAT_PORT` is set.
+- CI: GitHub Actions, Python 3.10–3.14, Linux/Windows/macOS.
+
+---
+
+## 9. Milestones
+1. Framing + protocol codec with golden-vector tests (COBS, CRC, DATA block).
+2. Simulator skeleton: `GET_INFO` (with technique schemas), `STATUS`, `PING`, `CELL`, `READ`.
+3. `SEQUENCE` engine in the simulator (hold, ramp, ocp, loops, interval/per-step
+   sampling, stop conditions) + run heartbeat (driver and simulator) + sequence
+   builder + schema validator; `Result.save/load`.
+4. Recipe registry; OCP, CA, CP, LSV, CV recipes end-to-end.
+5. `pulse_train`, `square_train` → DPV, SWV, NPV; CCD, PAD; native `EIS` end-to-end;
+   generic `Method` path tested with a simulated extra technique.
+6. IO segments, trigger, mux; Ctrl+C/abort safety; thread safety.
+7. Docs, examples, PyPI release 0.1.0.
+
+---
+
+## 10. Open items
+
+**Future extensions**
+- `METHOD_LOAD` fragmentation using header `flags` bit0, to lift the single-frame limit
+  (`INFO.sequence.max_method_bytes`)
+
+**[TBD-HW]**
+- Whether USB loss should also open the cell when it was switched on manually
+  (`CELL` / `MANUAL_SET`) with no run active; §4.9 covers runs only
+- USB VID/PID and product string
+- Real EIS frequency limits per range; max sample rate; max scan rate
+- Compliance voltage after final LDO setting
+- Whether OCP measurement opens the cell relay or holds CE at high impedance
+- Behaviour of auto-ranging (thresholds, settling exclusion) — firmware decides,
+  driver only reports
+- Real limits for `INFO.sequence` (max segments, loop depth, stop conditions) and the
+  shortest achievable `t_pulse` / highest SWV frequency

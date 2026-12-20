@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pydenstat"
+dynamic = ["version"]
+description = "Python driver for the DenStat potentiostat/galvanostat"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "3MP Projekt s.r.o." }, { name = "Denis Voltmann" }]
+keywords = ["potentiostat", "galvanostat", "electrochemistry"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Typing :: Typed",
+]
+dependencies = ["pyserial>=3.5", "numpy>=1.23", "msgpack>=1.0.5"]
+
+[project.optional-dependencies]
+pandas = ["pandas>=1.5"]
+dev = ["mypy>=1.11", "pytest>=8", "pytest-cov>=5", "ruff>=0.6", "types-pyserial"]
+
+[tool.hatch.version]
+path = "src/denstat/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/denstat"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = ["*.md"] # keep the hand-formatted snippets in SPEC.md
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D", "SIM", "RUF", "T20"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"examples/*" = ["T20"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = "msgpack.*" # ships no type information
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --cov=denstat --cov-branch --cov-report=term-missing --cov-fail-under=85"
+markers = ["hardware: needs a real DenStat; skipped unless DENSTAT_PORT is set"]
+filterwarnings = ["error"]

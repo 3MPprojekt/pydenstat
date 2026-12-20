@@ -45,6 +45,7 @@ extend-exclude = ["*.md"] # keep the hand-formatted snippets in SPEC.md
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "D", "SIM", "RUF", "T20"]
+ignore = ["E741"] # `I` is the current, as named in SPEC.md
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]

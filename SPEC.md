@@ -1,6 +1,10 @@
-# pydenstat — Specification v0.3
+# pydenstat — Specification v0.3.1
 
 ## Changelog
+
+**v0.3.1** (2026-12-20) — clarifications from Milestone 2
+- `STATUS.t` defined (§4.3); simulator behaviour for single readings defined (§7).
+- `MANUAL_SET` and `GET_TEMPS` assigned to Milestone 2 (§9).
 
 **v0.3** (2026-12-20)
 - Protocol: frame size limit, empty payloads, COBS edge case and handling of unknown,
@@ -183,6 +187,8 @@ Request/response: the driver waits for the reply with matching `seq`
 `EVENT`, `DONE`, `LOG`) may arrive at any time and are dispatched to the active run.
 Since the device's own counter can coincide with a request `seq`, a frame is a reply only
 if its type is in `0x81–0x8F` **and** its `seq` matches.
+
+`STATUS.t` is the time since run start, 0 if no run is active.
 
 Received messages of an unknown type are dropped with a warning. Received vendor types
 (`0xE0–0xFF`) are ignored (debug log); the encoder must refuse to build them.
@@ -656,6 +662,10 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   through the same path as on hardware.
 - `SimConfig(extra_techniques={...})` lets tests announce an extra native technique
   with an inline schema, to test the generic `Method` path.
+- Single readings: the cell state advances in wall-clock time. With the cell off, I = 0 and
+  E is the open-circuit potential. `E_ce` is modelled as −E (no drop between RE and CE).
+  `noise_rel` applies to E and I, `noise_abs` (A) to I only. Current beyond full scale is
+  clipped and flagged as overload.
 - `INFO` returns the §4.4 example adapted to the chosen variant, `serial="SIM-0001"`.
 
 ---
@@ -693,7 +703,8 @@ pydenstat/
 
 ## 9. Milestones
 1. Framing + protocol codec with golden-vector tests (COBS, CRC, DATA block).
-2. Simulator skeleton: `GET_INFO` (with technique schemas), `STATUS`, `PING`, `CELL`, `READ`.
+2. Simulator skeleton: `GET_INFO` (with technique schemas), `STATUS`, `PING`, `CELL`,
+   `MANUAL_SET`, `READ`, `GET_TEMPS`; `connect()` and `Device` with manual control.
 3. `SEQUENCE` engine in the simulator (hold, ramp, ocp, loops, interval/per-step
    sampling, stop conditions) + run heartbeat (driver and simulator) + sequence
    builder + schema validator; `Result.save/load`.

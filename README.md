@@ -193,8 +193,9 @@ pytest
 
 ### Releasing
 
-1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit.
-2. Push a tag with the same version, e.g. `v0.1.0`.
+1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit
+   with the message `Release 0.1.0`. The default branch runs no pipeline for such a commit.
+2. Push a tag with the same version, e.g. `v0.1.0`; its pipeline tests the commit.
 3. When the pipeline has passed, start its manual job `publish`.
 
 This needs a one-time setup on PyPI: add the GitLab project as a

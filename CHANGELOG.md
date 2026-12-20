@@ -1,10 +1,12 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-20)
 
 First version. Tested with the built-in simulator only, not with real hardware.
 
 - Connection, device discovery and manual control
+- Status reports the control state; INFO reports the calibration due date and named
+  temperature sensors
 - Techniques OCP, CA, CP, LSV, CV, DPV, SWV, NPV, CCD, PAD and EIS
 - Sequence builder with loops, stop conditions, pulse trains and I/O segments
 - Registry for custom techniques; generic `Method` for techniques unknown to the driver

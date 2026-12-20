@@ -14,13 +14,18 @@ from denstat.errors import (
     TimeoutError,
 )
 from denstat.info import DeviceInfo, Reading, Status
+from denstat.methods import Method
 from denstat.protocol import PointFlag
+from denstat.results import Chunk, Event, Result
+from denstat.run import RunHandle
+from denstat.sequence import Sequence
 from denstat.sim import SimConfig
 
 __version__ = "0.0.1"
 
 __all__ = [
     "BusyError",
+    "Chunk",
     "ConnectionError",
     "DenstatConnectionError",
     "DenstatError",
@@ -28,10 +33,15 @@ __all__ = [
     "Device",
     "DeviceError",
     "DeviceInfo",
+    "Event",
+    "Method",
     "ParameterError",
     "PointFlag",
     "ProtocolError",
     "Reading",
+    "Result",
+    "RunHandle",
+    "Sequence",
     "SimConfig",
     "Status",
     "TimeoutError",

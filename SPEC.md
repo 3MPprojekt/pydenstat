@@ -1,6 +1,14 @@
-# pydenstat — Specification v0.3.1
+# pydenstat — Specification v0.4
 
 ## Changelog
+
+**v0.4** (2026-12-20)
+- Safety: heartbeat and USB-loss rules now apply whenever the cell is on, not only during
+  a run; the driver sends heartbeats for as long as it is connected (§4.9).
+- `SEQUENCE` details defined: sampling times, staircase levels, `from: null`, numbering of
+  segments and loops, `set_range` nulls, default `avg` (§5.1).
+- Results: `data_gap` fields, `message`, partial result after a lost connection (§6.4).
+- Simulator: time resolution of stop conditions (§7). Module `run.py` added (§8).
 
 **v0.3.1** (2026-12-20) — clarifications from Milestone 2
 - `STATUS.t` defined (§4.3); simulator behaviour for single readings defined (§7).
@@ -336,17 +344,22 @@ Unknown event kinds are kept in the result and passed to the user unchanged.
 
 ### 4.9 Safety requirements (firmware and driver)
 Firmware (and simulator):
-- **USB loss**: on USB disconnect, reset or suspend during a run, abort the run and open
-  the cell. The resulting `DONE {"reason": "disconnected"}` is normally lost; that is fine.
+- **USB loss**: on USB disconnect, reset or suspend while a run is active or the cell is
+  on, abort the run and open the cell. The resulting `DONE {"reason": "disconnected"}` is
+  normally lost; that is fine.
 - **Heartbeat**: if no valid frame arrives from the host for `INFO.heartbeat_s` (default
-  3 s) during a run, abort and open the cell, `DONE` reason `"disconnected"`.
+  3 s) while a run is active or the cell is on, abort the run (`DONE` reason
+  `"disconnected"`) and open the cell. This includes a cell switched on manually or left on
+  by `cell_off_at_end: false`. The timer is paused while the device is processing a request
+  (e.g. a long `READ`).
 - `ABORT` and `CELL {"on": false}` are always accepted, never answered with `BUSY`.
   `CELL {"on": false}` during a run also aborts it. `PING` is also accepted during a run.
 - An abort always opens the cell, regardless of `cell_off_at_end`.
 
 Driver:
-- During a run, send `PING` at least every 1 s (every `heartbeat_s / 3` if that is
-  shorter), from a background thread, so a slow consumer of `run()` cannot stall it.
+- While connected, send `PING` at least every 1 s (every `heartbeat_s / 3` if that is
+  shorter), from a background thread, so slow user code cannot stall it. If two heartbeats
+  in a row are not answered, the connection counts as lost.
 - On any exception or `KeyboardInterrupt` during a run, send `ABORT`, then
   `CELL {"on": false}`, before propagating.
 
@@ -405,13 +418,23 @@ optional `"sample"` (§5.1.3) and optional `"stop"` (§5.1.4).
 | `seg` | Fields | Behaviour |
 |---|---|---|
 | `hold` | `value`, `t` | hold E (pot) or I (gal) at `value` for `t`. `t: null` = until a stop condition fires (requires `stop`) |
-| `ramp` | `from`, `to`, `rate`, `step` | staircase ramp from `from` to `to`, increment `step` (sign follows direction), at `rate` (V/s or A/s). `from: null` = continue from current value |
+| `ramp` | `from`, `to`, `rate`, `step` | staircase ramp from `from` to `to`, increment `step` > 0 (sign follows direction), at `rate` > 0 (V/s or A/s), see below. `from: null` = continue from current value |
 | `pulse_train` | `base_from`, `base_to`, `base_step`, `pulse`, `t_pulse`, `t_period`, `pulse_step?`, `n_pulses?` | staircase of base values; each period holds `base` for `t_period − t_pulse`, then applies `base + pulse` for the final `t_pulse`. `pulse_step` (signed, default 0) is added to `pulse` after every period. `n_pulses` sets the number of periods and is required if `base_step` is 0; otherwise it follows from the staircase. Covers DPV/NPV-style waveforms |
 | `square_train` | `base_from`, `base_to`, `base_step`, `amplitude`, `frequency` | Osteryoung square wave: on each base level, forward half-cycle at `base + amplitude`, reverse at `base − amplitude` |
 | `ocp` | `t` | open circuit (cell relay open or CE high-Z, **[TBD-HW]**), measure E only |
 | `set_io` | `dout: [bool\|null ×4]`, `aout: float\|null`, `trigger_pulse_s: float\|null` | zero-duration: change aux outputs (null = unchanged) |
 | `wait_trigger` | `edge`, `timeout` | pause (holding current value) until trigger in; `timeout` 0 = forever |
-| `set_range` | `current_range`, `bandwidth` | zero-duration: change range/bandwidth (`"auto"` allowed) |
+| `set_range` | `current_range`, `bandwidth` | zero-duration: change range/bandwidth (`"auto"` allowed, null = unchanged) |
+
+Ramps: every level lasts `step / rate`. The first level is `from` itself if given, or one
+step after the current value for `from: null`, so chained ramps do not repeat the turning
+point. The last level is exactly `to`, even if that makes the last step smaller. The
+"current value" is the last setpoint in the same control mode; at the start of a run, after
+a mode change and after `ocp` it is the measured value.
+
+Segments are numbered from 0 in order of description (loops not counted); this is the
+`segment` column and event field. Loops are numbered likewise (`loop_iter.loop`).
+Iterations count from 0; the `loop` column is 0 outside loops.
 
 #### 5.1.2 Loops
 ```json
@@ -424,12 +447,15 @@ loops is not limited; the *description* is limited to `INFO.sequence.max_segment
 
 #### 5.1.3 Sampling
 ```json
-"sample": {"interval": 0.01}                       // periodic, s
+"sample": {"interval": 0.01}                       // periodic, s: at interval, 2·interval, …
+                                                   // after segment start
 "sample": {"per_step": "end", "avg": 0.2}          // ramps/trains: one point per step,
                                                    // averaging the last 20 % of each step
 "sample": {"points": ["pulse_end", "base_end"], "avg": 0.2}   // pulse/square trains
 ```
 - `per_step`: `"end"` | `"start"` | `"all"` (all ADC samples, decimated to `max_sample_rate`).
+- `avg`: fraction of the step to average over, > 0 … 1, default 0.2. `t` is the end of the
+  averaging window.
 - For `pulse_train` / `square_train` the device emits one row per period with
   `I_fwd` and `I_rev` samples and `I = I_fwd − I_rev`. For `pulse_train`, `I_rev` is the
   base sampled just before the pulse and `I_fwd` the end of the pulse.
@@ -439,7 +465,7 @@ loops is not limited; the *description* is limited to `INFO.sequence.max_segment
 - If omitted: segment inherits the previous segment's sampling; first segment
   default `{"interval": 0.01}`. `hold` and `ocp` have no steps: they inherit the most
   recent `interval` instead (or the default), and an explicit `per_step` or `points` on
-  them is invalid.
+  them is invalid. This does not change what later segments inherit.
 
 #### 5.1.4 Stop conditions
 ```json
@@ -614,6 +640,7 @@ class Result:
     info: DeviceInfo
     started_at: datetime; finished_at: datetime
     reason: str                       # DONE.reason
+    message: str                      # DONE.msg, "" if absent
     data: dict[str, np.ndarray]       # concatenated columns
     events: list[Event]
     def to_dataframe(self) -> "pandas.DataFrame"
@@ -625,7 +652,10 @@ class Result:
 - **File format**: CSV with a header row of column names (SI units in the header,
   e.g. `t [s]`), plus a JSON sidecar containing method, device info, calibration
   status, timestamps (ISO 8601, UTC), driver version, events, and `"format": "denstat-result/1"`.
-- Lost data (gap in `block_index`) → warning + event `data_gap` in the result.
+- Lost data (gap in `block_index`) → warning + event
+  `data_gap {"first_block": int, "n_blocks": int|null}` in the result (null = unknown).
+- If the connection is lost during a run, the driver raises `DenstatConnectionError`; the
+  data received until then is available as `Device.last_result`, reason `"disconnected"`.
 
 ### 6.5 Exceptions
 `DenstatError` (base) → `DenstatConnectionError`, `DenstatTimeoutError`, `ProtocolError`,
@@ -666,6 +696,9 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   E is the open-circuit potential. `E_ce` is modelled as −E (no drop between RE and CE).
   `noise_rel` applies to E and I, `noise_abs` (A) to I only. Current beyond full scale is
   clipped and flagged as overload.
+- Stop conditions use noise-free values and are evaluated at least 10 times per recorded
+  point or step, limited to `max_sample_rate` and to at most 0.1 s apart (real firmware:
+  every ADC sample).
 - `INFO` returns the §4.4 example adapted to the chosen variant, `serial="SIM-0001"`.
 
 ---
@@ -679,7 +712,8 @@ pydenstat/
     transport.py          # serial port + fake transport interface
     framing.py            # COBS, CRC16, header pack/unpack
     protocol.py           # message types, msgpack encode/decode, DATA block parser
-    device.py             # Device, RunHandle, IO
+    device.py             # Device, IO
+    run.py                # RunHandle
     methods.py            # Method base, generic Method, validation, schema checker
     sequence.py           # SEQUENCE builder (segments, loops, sample, stop)
     recipes/              # one module per recipe + registry (__init__.py)
@@ -687,7 +721,7 @@ pydenstat/
     info.py               # DeviceInfo, Status, Reading dataclasses
     errors.py
     discovery.py          # list_devices
-    sim/                  # simulator: device.py, models.py
+    sim/                  # simulator: device.py, engine.py, analog.py, models.py
   tests/                  # pytest
   examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
                           # custom_sequence.py, custom_recipe.py
@@ -723,8 +757,6 @@ pydenstat/
   (`INFO.sequence.max_method_bytes`)
 
 **[TBD-HW]**
-- Whether USB loss should also open the cell when it was switched on manually
-  (`CELL` / `MANUAL_SET`) with no run active; §4.9 covers runs only
 - USB VID/PID and product string
 - Real EIS frequency limits per range; max sample rate; max scan rate
 - Compliance voltage after final LDO setting

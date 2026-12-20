@@ -76,7 +76,7 @@ def test_unknown_and_unimplemented_types() -> None:
         (reply,) = bench.raw(raw_frame(msg_type, 5))
         assert isinstance(reply.payload, dict)
         assert reply.payload["code"] == ErrorCode.UNKNOWN_TYPE
-    assert bench.ask(MsgType.RUN, {"method_id": 1}).payload["code"] == ErrorCode.UNSUPPORTED
+    assert bench.ask(MsgType.IO_GET).payload["code"] == ErrorCode.UNSUPPORTED
 
 
 def test_corrupt_frame_is_dropped_and_bad_payload_rejected() -> None:
@@ -172,8 +172,10 @@ def test_cell_relaxes_with_the_clock() -> None:
     bench.manual("pot", 0.11)
     bench.cell(True)
     assert bench.read()["I"] == pytest.approx(0.11 / 100)
-    bench.now = 10.0
-    assert bench.read()["I"] == pytest.approx(0.11 / 1100)
+    for _ in range(5):  # the heartbeat must not expire
+        bench.now += 2.0
+        current = bench.read()["I"]
+    assert current == pytest.approx(0.11 / 1100)
 
 
 def test_noise_is_reproducible_and_averaged() -> None:
@@ -191,12 +193,14 @@ def test_noise_is_reproducible_and_averaged() -> None:
 
 
 def test_rc_matches_the_analytic_solution() -> None:
-    assert RC(100, 1e-3).apply_potential(1.0, 0.1) == pytest.approx(0.01 * math.exp(-1))
-    assert RC(100, 1e-3).apply_current(1e-3, 0.5) == pytest.approx(0.1 + 0.5)
+    e = math.exp(-1)
+    assert RC(100, 1e-3).apply_potential(1.0, 0.1) == pytest.approx((0.01 * e, 1e-3 * (1 - e)))
+    assert RC(100, 1e-3).apply_current(1e-3, 0.5) == pytest.approx((0.1 + 0.5, 0.5e-3))
 
 
 def test_randles_matches_the_analytic_solution() -> None:
-    E = Randles(100, 1e3, 1e-3).apply_current(1e-3, 1.0)  # dt = Rct * Cdl
+    E, charge = Randles(100, 1e3, 1e-3).apply_current(1e-3, 1.0)  # dt = Rct * Cdl
+    assert charge == pytest.approx(1e-3)
     assert pytest.approx(0.1 + 1.0 * (1 - math.exp(-1))) == E
 
 
@@ -205,9 +209,11 @@ def test_randles_matches_the_analytic_solution() -> None:
 def test_step_size_does_not_matter(make: Any, method: str) -> None:
     coarse: CellModel = make()
     fine: CellModel = make()
-    for _ in range(99):
-        getattr(fine, method)(1e-3, 0.001)
-    assert getattr(fine, method)(1e-3, 0.001) == pytest.approx(getattr(coarse, method)(1e-3, 0.1))
+    charge = 0.0
+    for _ in range(100):
+        value, step_charge = getattr(fine, method)(1e-3, 0.001)
+        charge += step_charge
+    assert (value, charge) == pytest.approx(getattr(coarse, method)(1e-3, 0.1))
 
 
 @pytest.mark.parametrize(

@@ -11,8 +11,13 @@ from typing import Any
 import numpy as np
 
 from denstat.errors import DenstatConnectionError, ParameterError, ProtocolError
-from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder
-from denstat.protocol import ErrorCode, MsgType, PointFlag, decode_map, encode_message
+from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder, encode_frame
+from denstat.info import DeviceInfo
+from denstat.methods import check_payload
+from denstat.protocol import ErrorCode, MsgType, decode_map, encode_message
+from denstat.sequence import resolve_items
+from denstat.sim.analog import AnalogFrontEnd, State
+from denstat.sim.engine import SequenceRun
 from denstat.sim.models import CellModel, Randles
 from denstat.transport import POLL_INTERVAL
 
@@ -110,7 +115,9 @@ class SimDevice:
     send : callable
         Called with the bytes of each frame sent to the host.
     clock : callable, optional
-        Time source in s, replaceable for tests.
+        Time source in s for manual control and heartbeat, replaceable for tests.
+    backlog : callable, optional
+        Returns the number of sent bytes the host has not read yet.
     """
 
     def __init__(
@@ -118,20 +125,32 @@ class SimDevice:
         config: SimConfig,
         send: Callable[[bytes], None],
         clock: Callable[[], float] = time.monotonic,
+        backlog: Callable[[], int] = lambda: 0,
     ) -> None:
         self._config = config
         self._send = send
         self._clock = clock
         self._decoder = FrameDecoder()
-        self._rng = np.random.default_rng(config.seed)
-        self._cell = copy.deepcopy(config.cell)
+        self._backlog = backlog
+        self._temp_rng = np.random.default_rng(config.seed)
         self._info = self._build_info()
+        self._parsed_info = DeviceInfo.from_dict(self._info)
         self._ranges = CURRENT_RANGES[config.variant]
-        self._cell_on = False
-        self._mode = "pot"
-        self._setpoint = 0.0
-        self._fixed_range: int | None = None  # None = auto
-        self._last_update = clock()
+        self._analog = AnalogFrontEnd(
+            copy.deepcopy(config.cell),
+            self._ranges,
+            self._parsed_info.potential_range,
+            self._parsed_info.compliance_v,
+            config.noise_rel,
+            config.noise_abs,
+            config.seed,
+        )
+        self._last_update = self._last_frame = clock()
+        self._method: dict[str, Any] | None = None
+        self._method_id = 0
+        self._run: SequenceRun | None = None
+        self._event_seq = 0
+        self._after_reply: Callable[[], None] | None = None
         self._handlers: dict[int, Callable[[dict[str, Any]], _Reply]] = {
             MsgType.GET_INFO: lambda _: (MsgType.INFO, self._info),
             MsgType.GET_STATUS: self._on_get_status,
@@ -140,13 +159,56 @@ class SimDevice:
             MsgType.MANUAL_SET: self._on_manual_set,
             MsgType.READ: self._on_read,
             MsgType.GET_TEMPS: self._on_get_temps,
+            MsgType.METHOD_LOAD: self._on_method_load,
+            MsgType.RUN: self._on_run,
+            MsgType.ABORT: self._on_abort,
         }
 
     def receive(self, data: bytes) -> None:
         """Process bytes sent by the host."""
         for frame in self._decoder.feed(data):
+            self._check_heartbeat()
+            self._last_frame = self._clock()
             reply_type, payload = self._handle(frame)
             self._send(encode_message(reply_type, frame.header.seq, payload))
+            if self._after_reply is not None:
+                after_reply, self._after_reply = self._after_reply, None
+                after_reply()
+
+    def disconnect(self) -> None:
+        """React to the loss of the USB connection: abort and open the cell."""
+        run = self._run
+        if run is not None:
+            run.interrupt("disconnected")
+            run.join(5.0)
+        self._analog.on = False
+
+    @property
+    def cell_on(self) -> bool:
+        """Whether the cell is connected."""
+        if self._run is None:
+            self._check_heartbeat()
+        return self._analog.on
+
+    def _link_alive(self) -> bool:
+        return self._clock() - self._last_frame <= self._config.heartbeat_s
+
+    def _check_heartbeat(self) -> None:
+        """Open a manually connected cell if the host was silent for too long.
+
+        This is evaluated when the state is next looked at, as if it had happened at
+        the moment of the timeout. Runs watch the heartbeat themselves.
+        """
+        if self._run is None and self._analog.on and not self._link_alive():
+            self._advance(self._last_frame + self._config.heartbeat_s)
+            self._analog.on = False
+
+    def _send_unsolicited(self, msg_type: MsgType, payload: Any) -> None:
+        seq, self._event_seq = self._event_seq, (self._event_seq + 1) & 0xFFFF
+        if msg_type == MsgType.DATA:
+            self._send(encode_frame(msg_type, seq, payload))
+        else:
+            self._send(encode_message(msg_type, seq, payload))
 
     def _handle(self, frame: Frame) -> _Reply:
         msg_type = frame.header.type
@@ -166,23 +228,85 @@ class SimDevice:
 
     # --- Request handlers -----------------------------------------------------------
 
+    def _require_idle(self) -> None:
+        if self._run is not None:
+            raise _Nack(ErrorCode.BUSY, "a method is running")
+
     def _on_get_status(self, _: dict[str, Any]) -> _Reply:
+        run = self._run
+        loaded = self._method is not None
         return MsgType.STATUS, {
-            "state": "idle",
-            "cell_on": self._cell_on,
-            "method_id": None,
-            "t": 0.0,
+            "state": "running" if run is not None else "loaded" if loaded else "idle",
+            "cell_on": self._analog.on,
+            "method_id": self._method_id if loaded else None,
+            "t": run.t if run is not None else 0.0,
         }
+
+    def _on_method_load(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle()
+        if not isinstance(payload.get("params"), dict):
+            raise _Nack(ErrorCode.BAD_PARAM, "params")
+        if payload.get("technique") not in self._info["techniques"]:
+            raise _Nack(ErrorCode.UNSUPPORTED, f"technique {payload.get('technique')!r}")
+        try:
+            params, (duration, points) = check_payload(payload, self._parsed_info)
+        except ParameterError as exc:
+            raise _Nack(ErrorCode.BAD_PARAM, str(exc)) from exc
+        common = payload.get("common", {})
+        if payload["technique"] != "SEQUENCE" or any((common.get("trigger") or {}).values()):
+            raise _Nack(ErrorCode.UNSUPPORTED, "not implemented in the simulator yet")
+        self._method = {
+            "items": resolve_items(params, self._parsed_info),
+            "params": params,
+            "common": common,
+        }
+        self._method_id = self._method_id % 0xFFFF + 1
+        reply = {"method_id": self._method_id, "est_duration": duration, "est_points": points}
+        return MsgType.ACK, reply
+
+    def _on_run(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle()
+        if self._method is None or payload.get("method_id") != self._method_id:
+            raise _Nack(ErrorCode.NOT_LOADED, "method_id")
+        self._advance()
+        self._run = SequenceRun(
+            method_id=self._method_id,
+            analog=self._analog,
+            send=self._send_unsolicited,
+            on_end=self._on_run_end,
+            link_alive=self._link_alive,
+            backlog=self._backlog,
+            speed=self._config.speed,
+            max_sample_rate=self._parsed_info.max_sample_rate,
+            **self._method,
+        )
+        self._after_reply = self._run.start
+        return MsgType.ACK, {}
+
+    def _on_run_end(self) -> None:
+        self._last_update = self._clock()
+        self._run = None
+
+    def _on_abort(self, _: dict[str, Any]) -> _Reply:
+        run = self._run
+        if run is not None:  # DONE must follow the ACK
+            self._after_reply = lambda: run.interrupt("aborted")
+        return MsgType.ACK, {}
 
     def _on_cell(self, payload: dict[str, Any]) -> _Reply:
         on = payload.get("on")
         if not isinstance(on, bool):
             raise _Nack(ErrorCode.BAD_PARAM, "on")
+        if self._run is not None:
+            if on:
+                self._require_idle()
+            return self._on_abort({})
         self._advance()
-        self._cell_on = on
+        self._analog.on = on
         return MsgType.ACK, {}
 
     def _on_manual_set(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle()
         mode, value = payload.get("mode"), payload.get("value")
         if mode not in ("pot", "gal"):
             raise _Nack(ErrorCode.BAD_PARAM, "mode")
@@ -202,64 +326,35 @@ class SimDevice:
         if not low <= value <= high:
             raise _Nack(ErrorCode.OUT_OF_RANGE, "value")
         self._advance()
-        self._mode, self._setpoint, self._fixed_range = mode, float(value), fixed_range
+        self._analog.mode, self._analog.setpoint = mode, float(value)
+        self._analog.fixed_range, self._analog.auto_range_min = fixed_range, None
         return MsgType.ACK, {}
 
     def _on_read(self, payload: dict[str, Any]) -> _Reply:
         n_avg = payload.get("n_avg")
         if isinstance(n_avg, bool) or not isinstance(n_avg, int) or n_avg < 1:
             raise _Nack(ErrorCode.BAD_PARAM, "n_avg")
-        E, I, flags = self._advance()
-        active = self._fixed_range
-        if active is None:
-            # Smallest range that fits; the largest one if none does.
-            active = max((i for i, fs in enumerate(self._ranges) if abs(I) <= fs), default=0)
-        full_scale = self._ranges[active]
-        if abs(I) > full_scale:
-            flags |= PointFlag.CURRENT_OVERLOAD
-        scale = 1 / math.sqrt(n_avg)
-        E_meas = E + self._noise(abs(E) * self._config.noise_rel) * scale
-        I_noise = self._noise(abs(I) * self._config.noise_rel) + self._noise(self._config.noise_abs)
-        I_meas = min(max(I + I_noise * scale, -full_scale), full_scale)  # ADC saturates
+        self._require_idle()
+        state = self._advance()
+        self._analog.select_range(state.I)
+        E, I, overload = self._analog.measure(state.E, state.I, n_avg)
         return MsgType.READING, {
-            "E": E_meas,
-            "I": I_meas,
-            "E_ce": -E if self._cell_on else 0.0,
-            "current_range": active,
-            "flags": int(flags),
+            "E": E,
+            "I": I,
+            "E_ce": state.E_ce,
+            "current_range": self._analog.active_range,
+            "flags": int(state.flags | overload),
         }
 
     def _on_get_temps(self, _: dict[str, Any]) -> _Reply:
-        return MsgType.TEMPS, {"t": [25.0 + self._noise(0.05) for _ in range(self._info["temps"])]}
+        temps = self._temp_rng.normal(25.0, 0.05, self._info["temps"])
+        return MsgType.TEMPS, {"t": temps.tolist()}
 
-    # --- Analog model ---------------------------------------------------------------
-
-    def _advance(self) -> tuple[float, float, PointFlag]:
-        """Advance the cell to the current time; return true E, I and flags."""
-        now = self._clock()
+    def _advance(self, now: float | None = None) -> State:
+        """Advance the cell to the present wall-clock time."""
+        now = self._clock() if now is None else now
         dt, self._last_update = now - self._last_update, now
-        flags = PointFlag(0)
-        if not self._cell_on:
-            return self._cell.apply_current(0.0, dt), 0.0, flags
-        if self._mode == "pot":
-            E, I = self._setpoint, self._cell.apply_potential(self._setpoint, dt)
-        else:
-            before = copy.deepcopy(self._cell)
-            I, E = self._setpoint, self._cell.apply_current(self._setpoint, dt)
-            limit = float(self._info["compliance_v"])
-            if abs(E) >= limit:
-                # The CE amplifier saturates and acts as a voltage source.
-                self._cell = before
-                E = math.copysign(limit, E)
-                I = self._cell.apply_potential(E, dt)
-                flags |= PointFlag.COMPLIANCE
-        low, high = self._info["potential_range"]
-        if not low <= E <= high:
-            flags |= PointFlag.POTENTIAL_RANGE
-        return E, I, flags
-
-    def _noise(self, sigma: float) -> float:
-        return float(self._rng.normal(0.0, sigma))
+        return self._analog.advance(dt)
 
     def _build_info(self) -> dict[str, Any]:
         """Return the INFO example of SPEC §4.4, adapted to the configuration."""
@@ -315,7 +410,7 @@ class SimTransport:
         self._to_host = bytearray()
         self._ready = threading.Condition()
         self._closed = False
-        self.device = SimDevice(config, self._enqueue)
+        self.device = SimDevice(config, self._enqueue, backlog=lambda: len(self._to_host))
 
     def _enqueue(self, data: bytes) -> None:
         with self._ready:
@@ -339,7 +434,8 @@ class SimTransport:
         self.device.receive(data)
 
     def close(self) -> None:
-        """Close the connection."""
+        """Close the connection, which the device sees as a USB disconnect."""
+        self.device.disconnect()
         with self._ready:
             self._closed = True
             self._ready.notify_all()

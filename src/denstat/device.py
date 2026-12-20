@@ -4,7 +4,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -19,6 +19,7 @@ from denstat.errors import (
 )
 from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder
 from denstat.info import DeviceInfo, Reading, Status
+from denstat.methods import Method, check_index
 from denstat.protocol import (
     STANDARD_COLUMNS,
     ErrorCode,
@@ -27,12 +28,17 @@ from denstat.protocol import (
     decode_message,
     encode_message,
 )
+from denstat.results import Chunk, Result
+from denstat.run import RunHandle
 from denstat.transport import SerialTransport, Transport
 
 if TYPE_CHECKING:
     from denstat.sim import SimConfig
 
 _log = logging.getLogger("denstat")
+
+_LOAD_TIMEOUT = 5.0
+_MAX_HEARTBEAT_INTERVAL = 1.0
 
 _LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warn": logging.WARNING}
 
@@ -78,7 +84,9 @@ class Device:
         self._seq = 0
         self._pending: _Pending | None = None
         self._error: DenstatConnectionError | None = None
-        self._state_lock = threading.Lock()  # guards _pending and _error
+        self._run: RunHandle | None = None
+        self._last_result: Result | None = None
+        self._state_lock = threading.Lock()  # guards _pending, _error and _run
         self._closed = False
         self._stop = threading.Event()
         self._decoder = FrameDecoder()
@@ -93,6 +101,7 @@ class Device:
         self._columns = self.info.columns
         if not self.info.cal.valid:
             _log.warning("device %s has no valid calibration", self.info.serial)
+        threading.Thread(target=self._heartbeat, name="denstat-heartbeat", daemon=True).start()
 
     def __enter__(self) -> "Device":
         """Return the device itself."""
@@ -108,11 +117,17 @@ class Device:
         self.close()
 
     def close(self) -> None:
-        """Switch the cell off and close the connection. Closing twice is allowed."""
+        """Abort a run, switch the cell off and close the connection.
+
+        Closing twice is allowed.
+        """
         with self._lock:
             if self._closed:
                 return
             try:
+                run = self._run
+                if run is not None and not run.done:
+                    self._stop_run(run)
                 self.cell(False)
             except DenstatError as exc:
                 _log.warning("could not switch the cell off on close: %s", exc)
@@ -168,7 +183,7 @@ class Device:
         if not low <= E <= high:  # also catches NaN
             raise ParameterError(f"E = {E} V is outside {low} to {high} V")
         if current_range != "auto":
-            self._check_index("current_range", current_range, len(self.info.current_ranges))
+            check_index("current_range", current_range, len(self.info.current_ranges))
         self._manual_set("pot", E, current_range, bandwidth)
 
     def set_current(
@@ -190,7 +205,7 @@ class Device:
         ParameterError
             If a value is outside the limits of the device.
         """
-        self._check_index("current_range", current_range, len(self.info.current_ranges))
+        check_index("current_range", current_range, len(self.info.current_ranges))
         full_scale = self.info.current_ranges[current_range]
         if not abs(I) <= full_scale:
             raise ParameterError(
@@ -220,11 +235,151 @@ class Device:
         except (KeyError, TypeError, ValueError) as exc:
             raise ProtocolError(f"invalid TEMPS: {exc}") from exc
 
+    # --- Runs -----------------------------------------------------------------------
+
+    @property
+    def last_result(self) -> Result | None:
+        """Result of the last run, including a run that was cut short."""
+        return self._last_result
+
+    def start(self, method: Method) -> RunHandle:
+        """Start a method without waiting for it.
+
+        Parameters
+        ----------
+        method : Method
+            The method to run; validated first.
+
+        Returns
+        -------
+        RunHandle
+            Gives access to the data while the run continues in the background.
+
+        Raises
+        ------
+        ParameterError
+            If the method is invalid for this device.
+        BusyError
+            If a method is running already.
+        """
+        payload = method.to_payload(self.info)
+        with self._lock:
+            if self._run is not None and not self._run.done:
+                raise BusyError("a method is running")
+            timeout = max(self._timeout, _LOAD_TIMEOUT)
+            reply = self._request(MsgType.METHOD_LOAD, MsgType.ACK, payload, timeout)
+            method_id = reply.get("method_id")
+            if not isinstance(method_id, int):
+                raise ProtocolError("METHOD_LOAD was acknowledged without a method_id")
+            run = RunHandle(method, method_id, self.info, self.abort, self._set_result)
+            with self._state_lock:
+                self._run = run  # before RUN, as data may follow immediately
+            try:
+                self._request(MsgType.RUN, MsgType.ACK, {"method_id": method_id})
+            except BaseException:
+                self._stop_run(run, wait=False)  # it may have started nevertheless
+                with self._state_lock:
+                    self._run = None
+                raise
+        return run
+
+    def run(self, method: Method) -> Iterator[Chunk]:
+        """Run a method and yield data as it arrives.
+
+        The method is validated and started when the first chunk is requested.
+        Leaving the loop early, for any reason, aborts the run and switches the cell
+        off. Afterwards, the complete data is available as `last_result`.
+
+        Parameters
+        ----------
+        method : Method
+            The method to run.
+
+        Yields
+        ------
+        Chunk
+            New points or events.
+        """
+        run = self.start(method)
+        try:
+            yield from run
+        finally:
+            if not run.done:
+                self._stop_run(run)
+
+    def run_blocking(
+        self, method: Method, *, progress: Callable[[Chunk], None] | None = None
+    ) -> Result:
+        """Run a method and wait for its result.
+
+        Parameters
+        ----------
+        method : Method
+            The method to run.
+        progress : callable, optional
+            Called with each `Chunk` as it arrives.
+
+        Returns
+        -------
+        Result
+            The complete result; check `Result.reason` for how the run ended.
+        """
+        run = self.start(method)
+        try:
+            for chunk in run:
+                if progress is not None:
+                    progress(chunk)
+            return run.result()
+        finally:
+            if not run.done:
+                self._stop_run(run)
+
+    def abort(self) -> None:
+        """Abort the active run, if any. The device opens the cell."""
+        self._request(MsgType.ABORT, MsgType.ACK)
+
+    def _set_result(self, result: Result) -> None:
+        self._last_result = result
+
+    def _stop_run(self, run: RunHandle, wait: bool = True) -> None:
+        """Abort a run and switch the cell off, whatever happens."""
+        try:
+            self.abort()
+        except DenstatError as exc:
+            _log.warning("could not abort the run: %s", exc)
+        finally:
+            try:
+                self.cell(False)
+            except DenstatError as exc:
+                _log.warning("could not switch the cell off: %s", exc)
+        if wait and not run._finished.wait(self._timeout):
+            _log.warning("the device did not confirm the end of the run")
+
+    def _heartbeat(self) -> None:
+        """Show the device that the host is alive (SPEC §4.9)."""
+        interval = min(_MAX_HEARTBEAT_INTERVAL, self.info.heartbeat_s / 3)
+        timeout = max(self._timeout, 1.0)
+        failures = 0
+        while not self._stop.wait(interval):
+            try:
+                self._request(MsgType.PING, MsgType.ACK, timeout=timeout)
+                failures = 0
+            except DenstatTimeoutError:
+                failures += 1
+                _log.warning("heartbeat was not answered")
+                if failures == 2:
+                    self._fail(DenstatConnectionError("the device does not respond"))
+                    return
+            except DenstatConnectionError:
+                return
+            except DenstatError as exc:
+                _log.warning("heartbeat failed: %s", exc)
+
     def _manual_set(
         self, mode: str, value: float, current_range: int | str, bandwidth: int | str
     ) -> None:
         if bandwidth != "auto":
-            self._check_index("bandwidth", bandwidth, self.info.bandwidth_settings)
+            check_index("bandwidth", bandwidth, self.info.bandwidth_settings)
         payload = {
             "mode": mode,
             "value": float(value),
@@ -232,11 +387,6 @@ class Device:
             "bandwidth": bandwidth,
         }
         self._request(MsgType.MANUAL_SET, MsgType.ACK, payload)
-
-    @staticmethod
-    def _check_index(name: str, value: object, count: int) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < count:
-            raise ParameterError(f"{name} = {value!r} is not an index from 0 to {count - 1}")
 
     def _get_info(self) -> DeviceInfo:
         try:
@@ -310,9 +460,11 @@ class Device:
             self._error = exc
             if self._pending is not None:
                 self._pending.resolve(exc)
+            if self._run is not None:
+                self._run._fail(exc)
 
     def _dispatch(self, frame: Frame) -> None:
-        result: Message | DenstatError | None
+        result: Message | ProtocolError | None
         try:
             result = decode_message(frame, self._columns)
         except ProtocolError as exc:
@@ -328,6 +480,8 @@ class Device:
             _log.debug("ignoring stale reply, seq %d", frame.header.seq)
         elif isinstance(result, Message):
             self._on_unsolicited(result)
+        elif frame.header.type == MsgType.DATA and self._run is not None:
+            self._run._on_bad_block(result)
         else:
             _log.warning("dropped message: %s", result)
 
@@ -335,6 +489,10 @@ class Device:
         if message.type == MsgType.LOG and isinstance(message.payload, dict):
             level = _LOG_LEVELS.get(str(message.payload.get("level")), logging.INFO)
             _log.log(level, "device: %s", message.payload.get("msg"))
+            return
+        run = self._run
+        if run is not None:
+            run._on_message(message)
         else:
             _log.debug("ignoring %s without an active run", message.type.name)
 
@@ -344,6 +502,8 @@ class Device:
         self._stop.set()
         self._reader.join(timeout=1.0)
         self._transport.close()
+        if self._run is not None:
+            self._run._fail(DenstatConnectionError("the device was closed"))
 
 
 def connect(

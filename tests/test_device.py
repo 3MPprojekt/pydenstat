@@ -101,9 +101,9 @@ def test_close_switches_the_cell_off() -> None:
     transport = SimTransport(QUIET)
     with pytest.raises(RuntimeError), denstat.Device(transport) as dev:
         dev.cell(True)
-        assert transport.device._cell_on
+        assert transport.device.cell_on
         raise RuntimeError
-    assert not transport.device._cell_on
+    assert not transport.device.cell_on
     dev.close()  # closing twice is fine
     with pytest.raises(denstat.DenstatConnectionError, match="closed"):
         dev.ping()
@@ -138,7 +138,7 @@ def test_parameters_are_checked_before_sending(call: Callable[[Any], None]) -> N
 def test_nack_raises_device_error() -> None:
     with denstat.connect(simulate=True) as dev:
         with pytest.raises(denstat.DeviceError, match="not implemented") as excinfo:
-            dev._request(MsgType.RUN, MsgType.ACK, {"method_id": 1})
+            dev._request(MsgType.IO_GET, MsgType.IO_STATE)
         assert excinfo.value.code == 7
 
 

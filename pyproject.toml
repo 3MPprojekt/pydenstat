@@ -29,7 +29,7 @@ dependencies = ["pyserial>=3.5", "numpy>=1.23", "msgpack>=1.0.5"]
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]
-dev = ["mypy>=1.11", "pytest>=8", "pytest-cov>=5", "ruff>=0.6", "types-pyserial"]
+dev = ["mypy>=1.11", "pandas>=1.5", "pytest>=8", "pytest-cov>=5", "ruff>=0.6", "types-pyserial"]
 
 [tool.hatch.version]
 path = "src/denstat/__init__.py"
@@ -59,7 +59,7 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = "msgpack.*" # ships no type information
+module = ["msgpack.*", "pandas.*"] # ship no type information
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -21,12 +21,12 @@ class CellModel(ABC):
     """A simulated cell with internal state. A new instance is fully relaxed."""
 
     @abstractmethod
-    def apply_potential(self, E: float, dt: float) -> float:
-        """Hold `E` (V) for `dt` (s) and return the current (A) at the end."""
+    def apply_potential(self, E: float, dt: float) -> tuple[float, float]:
+        """Hold `E` (V) for `dt` (s); return current (A) at the end and charge passed (C)."""
 
     @abstractmethod
-    def apply_current(self, I: float, dt: float) -> float:
-        """Hold `I` (A) for `dt` (s) and return the potential (V) at the end."""
+    def apply_current(self, I: float, dt: float) -> tuple[float, float]:
+        """Hold `I` (A) for `dt` (s); return potential (V) at the end and charge passed (C)."""
 
 
 @dataclass
@@ -45,13 +45,13 @@ class Resistor(CellModel):
         """Validate the parameters."""
         _require_positive(R=self.R)
 
-    def apply_potential(self, E: float, dt: float) -> float:
-        """Return ``E / R``."""
-        return E / self.R
+    def apply_potential(self, E: float, dt: float) -> tuple[float, float]:
+        """Follow Ohm's law."""
+        return E / self.R, E / self.R * dt
 
-    def apply_current(self, I: float, dt: float) -> float:
-        """Return ``I * R``."""
-        return I * self.R
+    def apply_current(self, I: float, dt: float) -> tuple[float, float]:
+        """Follow Ohm's law."""
+        return I * self.R, I * dt
 
 
 @dataclass
@@ -74,15 +74,16 @@ class RC(CellModel):
         """Validate the parameters."""
         _require_positive(R=self.R, C=self.C)
 
-    def apply_potential(self, E: float, dt: float) -> float:
+    def apply_potential(self, E: float, dt: float) -> tuple[float, float]:
         """Charge the capacitor towards `E`."""
-        self._v = E + (self._v - E) * math.exp(-dt / (self.R * self.C))
-        return (E - self._v) / self.R
+        before = self._v
+        self._v = E + (before - E) * math.exp(-dt / (self.R * self.C))
+        return (E - self._v) / self.R, (self._v - before) * self.C
 
-    def apply_current(self, I: float, dt: float) -> float:
+    def apply_current(self, I: float, dt: float) -> tuple[float, float]:
         """Charge the capacitor linearly."""
         self._v += I * dt / self.C
-        return I * self.R + self._v
+        return I * self.R + self._v, I * dt
 
 
 @dataclass
@@ -108,16 +109,19 @@ class Randles(CellModel):
         """Validate the parameters."""
         _require_positive(Rs=self.Rs, Rct=self.Rct, Cdl=self.Cdl)
 
-    def apply_potential(self, E: float, dt: float) -> float:
+    def apply_potential(self, E: float, dt: float) -> tuple[float, float]:
         """Relax the double layer towards the voltage divider ``Rs``/``Rct``."""
         r_sum = self.Rs + self.Rct
         v_end = E * self.Rct / r_sum
         tau = self.Rs * self.Rct / r_sum * self.Cdl
-        self._v = v_end + (self._v - v_end) * math.exp(-dt / tau)
-        return (E - self._v) / self.Rs
+        before = self._v
+        self._v = v_end + (before - v_end) * math.exp(-dt / tau)
+        # Steady-state current plus the share that charges the double layer
+        charge = E / r_sum * dt + (self._v - before) * tau / self.Rs
+        return (E - self._v) / self.Rs, charge
 
-    def apply_current(self, I: float, dt: float) -> float:
+    def apply_current(self, I: float, dt: float) -> tuple[float, float]:
         """Relax the double layer towards ``I * Rct``."""
         v_end = I * self.Rct
         self._v = v_end + (self._v - v_end) * math.exp(-dt / (self.Rct * self.Cdl))
-        return I * self.Rs + self._v
+        return I * self.Rs + self._v, I * dt

@@ -818,7 +818,8 @@ pydenstat/
 - `ruff` (lint + format), `mypy --strict` on `src/`, `pytest` with coverage ≥ 85 %.
 - Type hints everywhere; docstrings (NumPy style) on all public API.
 - Hardware tests marked `@pytest.mark.hardware`, skipped unless `DENSTAT_PORT` is set.
-- CI: GitHub Actions, Python 3.10–3.14, Linux/Windows/macOS.
+- CI: GitLab CI/CD. Python 3.10–3.14 on Linux; oldest and newest on Windows and, where
+  runners are available, macOS. Version tags offer a manual upload to PyPI.
 
 ---
 

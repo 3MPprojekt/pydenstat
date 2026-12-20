@@ -191,6 +191,18 @@ mypy
 pytest
 ```
 
+### Releasing
+
+1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit.
+2. Push a tag with the same version, e.g. `v0.1.0`.
+3. When the pipeline has passed, start its manual job `publish`.
+
+This needs a one-time setup on PyPI: add the GitLab project as a
+[trusted publisher](https://docs.pypi.org/trusted-publishers/) with the pipeline file
+`.gitlab-ci.yml` and the environment `pypi`. In GitLab, protect the tags `v*`.
+
+### Hardware tests
+
 With a device and nothing but a dummy cell connected, set `DENSTAT_PORT` to run the hardware
 tests too. [SPEC.md](SPEC.md) describes the protocol and the design; changes are listed in
 [CHANGELOG.md](CHANGELOG.md).

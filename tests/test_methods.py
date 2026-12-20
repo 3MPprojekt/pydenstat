@@ -175,7 +175,7 @@ RAMP = {"rate": 0.1, "step": 0.001}
         ([], "at least one item"),
         ([{}], "neither a segment nor a loop"),
         ([{"seg": "hodl"}], "unknown segment kind"),
-        ([{"seg": "pulse_train"}], "not supported yet"),
+        ([{"seg": "set_io"}], "not supported yet"),
         ([{"seg": "hold", "value": 0, "t": 1, "x": 1}], "unknown field 'x'"),
         ([{"seg": "hold", "t": 1}], "value is missing"),
         ([hold(5.1, 1)], r"items\[0\] \(hold\): value = 5.1 V is outside"),

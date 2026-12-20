@@ -2,6 +2,7 @@
 
 from denstat import sim
 from denstat.device import Device, connect
+from denstat.eis import EIS
 from denstat.errors import (
     BusyError,
     ConnectionError,
@@ -16,7 +17,21 @@ from denstat.errors import (
 from denstat.info import DeviceInfo, Reading, Status
 from denstat.methods import Method
 from denstat.protocol import PointFlag
-from denstat.recipes import CA, CP, CV, LSV, OCP, Recipe, recipes, register_recipe
+from denstat.recipes import (
+    CA,
+    CCD,
+    CP,
+    CV,
+    DPV,
+    LSV,
+    NPV,
+    OCP,
+    PAD,
+    SWV,
+    Recipe,
+    recipes,
+    register_recipe,
+)
 from denstat.results import Chunk, Event, Result
 from denstat.run import RunHandle
 from denstat.sequence import Sequence
@@ -26,10 +41,16 @@ __version__ = "0.0.1"
 
 __all__ = [
     "CA",
+    "CCD",
     "CP",
     "CV",
+    "DPV",
+    "EIS",
     "LSV",
+    "NPV",
     "OCP",
+    "PAD",
+    "SWV",
     "BusyError",
     "Chunk",
     "ConnectionError",

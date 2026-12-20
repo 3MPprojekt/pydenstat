@@ -140,7 +140,12 @@ def check_payload(payload: Mapping[str, Any], info: DeviceInfo) -> tuple[dict[st
     common = payload.get("common", {})
     check_common(common, info)
     if "params" in schema:
-        return check_params(payload["params"], schema["params"]), (None, None)
+        params = check_params(payload["params"], schema["params"])
+        if technique == "EIS":
+            from denstat.eis import estimate_eis
+
+            return params, estimate_eis(params)
+        return params, (None, None)
     if schema.get("schema") == SEQUENCE_SCHEMA:
         from denstat.sequence import check_sequence
 
@@ -274,6 +279,7 @@ class Method:
         ParameterError
             If `data` is not a valid representation.
         """
+        from denstat.eis import EIS
         from denstat.recipes.base import recipe_from_dict
         from denstat.sequence import Sequence
 
@@ -283,6 +289,8 @@ class Method:
             params, common = dict(data["params"]), dict(data["common"])
             if data["technique"] == "SEQUENCE":
                 return Sequence(**params, **common)
+            if data["technique"] == "EIS":
+                return EIS(**params, **common)
             return Method(data["technique"], params, **common)
         except (KeyError, TypeError, ValueError) as exc:
             raise ParameterError(f"invalid method description: {exc}") from exc

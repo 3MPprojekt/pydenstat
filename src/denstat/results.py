@@ -2,6 +2,7 @@
 
 import csv
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,6 +20,31 @@ if TYPE_CHECKING:
     import pandas
 
 FILE_FORMAT = "denstat-result/1"
+
+# Columns of an impedance spectrum: dtype and unit
+_EIS_COLUMNS = {
+    "f": ("float64", "Hz"),
+    "Z_re": ("float64", "Ω"),
+    "Z_im": ("float64", "Ω"),
+    "Z_abs": ("float64", "Ω"),
+    "phase_deg": ("float64", "°"),
+    "E_dc": ("float64", "V"),
+    "I_dc": ("float64", "A"),
+    "E_ac": ("float64", "V"),
+    "I_ac": ("float64", "A"),
+    "current_range": ("uint8", ""),
+    "flags": ("uint16", ""),
+    "n_cycles": ("uint32", ""),
+    "t": ("float64", "s"),
+}
+
+
+def eis_columns(point: dict[str, Any]) -> dict[str, npt.NDArray[Any]]:
+    """Convert an ``EIS_POINT`` payload to columns of length 1, adding |Z| and phase."""
+    Z_re, Z_im = float(point["Z_re"]), float(point["Z_im"])
+    derived = {"Z_abs": math.hypot(Z_re, Z_im), "phase_deg": math.degrees(math.atan2(Z_im, Z_re))}
+    values = {**point, **derived}
+    return {name: np.array([values[name]], dtype) for name, (dtype, _) in _EIS_COLUMNS.items()}
 
 
 @dataclass(frozen=True)
@@ -128,7 +154,8 @@ class Result:
         """
         from denstat import __version__
 
-        units = {col.name: col.unit for col in self.info.columns.values()}
+        units = {name: unit for name, (_, unit) in _EIS_COLUMNS.items()}
+        units.update({col.name: col.unit for col in self.info.columns.values()})
         columns = [
             {"name": name, "unit": units.get(name, ""), "dtype": values.dtype.name}
             for name, values in self.data.items()

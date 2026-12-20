@@ -28,6 +28,10 @@ class CellModel(ABC):
     def apply_current(self, I: float, dt: float) -> tuple[float, float]:
         """Hold `I` (A) for `dt` (s); return potential (V) at the end and charge passed (C)."""
 
+    @abstractmethod
+    def impedance(self, f: float) -> complex:
+        """Return the small-signal impedance (Ω) at `f` (Hz) in the present state."""
+
 
 @dataclass
 class Resistor(CellModel):
@@ -52,6 +56,10 @@ class Resistor(CellModel):
     def apply_current(self, I: float, dt: float) -> tuple[float, float]:
         """Follow Ohm's law."""
         return I * self.R, I * dt
+
+    def impedance(self, f: float) -> complex:
+        """Return ``R``."""
+        return complex(self.R)
 
 
 @dataclass
@@ -84,6 +92,10 @@ class RC(CellModel):
         """Charge the capacitor linearly."""
         self._v += I * dt / self.C
         return I * self.R + self._v, I * dt
+
+    def impedance(self, f: float) -> complex:
+        """Return ``R + 1/(jωC)``."""
+        return self.R + 1 / (2j * math.pi * f * self.C)
 
 
 @dataclass
@@ -125,3 +137,7 @@ class Randles(CellModel):
         v_end = I * self.Rct
         self._v = v_end + (self._v - v_end) * math.exp(-dt / (self.Rct * self.Cdl))
         return I * self.Rs + self._v, I * dt
+
+    def impedance(self, f: float) -> complex:
+        """Return ``Rs + Rct / (1 + jωRctCdl)``."""
+        return self.Rs + self.Rct / (1 + 2j * math.pi * f * self.Rct * self.Cdl)

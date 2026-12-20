@@ -14,7 +14,7 @@ from denstat.errors import DenstatError, DenstatTimeoutError, ProtocolError, Unk
 from denstat.info import DeviceInfo
 from denstat.methods import Method
 from denstat.protocol import DataBlock, Message, MsgType
-from denstat.results import Chunk, Event, Result
+from denstat.results import Chunk, Event, Result, eis_columns
 
 _log = logging.getLogger("denstat")
 
@@ -121,6 +121,8 @@ class RunHandle:
                 self._add_event(Event.from_dict(message.payload))
             except ProtocolError as exc:
                 _log.warning("dropped message: %s", exc)
+        elif message.type == MsgType.EIS_POINT:
+            self._on_eis_point(message.payload)
         elif message.type == MsgType.DONE:
             self._on_done(message.payload)
         else:
@@ -143,6 +145,20 @@ class RunHandle:
             columns = self.method.derive_columns(columns)
         except Exception:  # a faulty recipe must not stop the reader thread
             _log.exception("derive_columns failed; using the data as received")
+        self._chunks.append(columns)
+        self._queue.put(Chunk(columns=columns))
+
+    def _on_eis_point(self, payload: dict[str, Any]) -> None:
+        try:
+            index = int(payload["index"])
+            columns = eis_columns(payload)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            _log.warning("dropped invalid EIS_POINT: %r", exc)  # reported as gap later
+            return
+        self._check_index(index)
+        self._next_block = index + 1
+        self._n_points += 1
+        self._t = float(columns["t"][0])
         self._chunks.append(columns)
         self._queue.put(Chunk(columns=columns))
 

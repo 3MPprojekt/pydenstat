@@ -267,7 +267,9 @@ def test_custom_recipe(clean_registry: None) -> None:
 
 
 def test_registry_rules(clean_registry: None, caplog: pytest.LogCaptureFixture) -> None:
-    assert set(denstat.recipes()) == {"OCP", "CA", "CP", "LSV", "CV"}
+    assert set(denstat.recipes()) == {
+        *("OCP", "CA", "CP", "LSV", "CV", "DPV", "SWV", "NPV", "CCD", "PAD")
+    }
     saved = define("PULSE", version=2)(0.5).to_dict()  # type: ignore[call-arg]
     define("PULSE", version=3)  # defining the same class again is fine
     Method.from_dict(saved)

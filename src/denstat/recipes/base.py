@@ -17,6 +17,8 @@ from denstat.sequence import Item, Sequence, hold
 
 _log = logging.getLogger("denstat")
 
+MAX_COUNT = 65535  # the loop and cycle columns are uint16
+
 POT_COLUMNS = ("t", "E", "I", "E_set", "Q", "current_range", "flags", "segment")
 GAL_COLUMNS = ("t", "E", "I", "I_set", "Q", "current_range", "flags", "segment")
 
@@ -272,3 +274,10 @@ def check_steps(steps: Any, name: str = "steps") -> list[tuple[Any, Any]]:
     for i, (_, t) in enumerate(pairs):
         check_positive(**{f"{name}[{i}] time": t})
     return pairs
+
+
+def check_count(**values: Any) -> None:
+    """Raise `ParameterError` unless all values are counts that fit the loop column."""
+    for name, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_COUNT:
+            raise ParameterError(f"{name} = {value!r} is not from 1 to {MAX_COUNT}")

@@ -1,5 +1,6 @@
 """Redox couple with planar diffusion and Butler-Volmer kinetics (SPEC §7)."""
 
+import cmath
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -24,6 +25,13 @@ _E_BOUND = 100.0  # V, returned if a current cannot be sustained
 # Every step is divided with growing sub-steps, as the current changes fastest right
 # after a change of the setpoint.
 _SUB_STEPS = (1 / 16, 1 / 16, 1 / 8, 1 / 4, 1 / 2)
+
+# Potential steps above this height (V), such as pulses, need a finer division.
+_JUMP = 0.01
+_FINE_GROWTH = 1.2
+_FINE_SUB_STEPS = tuple(
+    _FINE_GROWTH**i * (_FINE_GROWTH - 1) / (_FINE_GROWTH**30 - 1) for i in range(30)
+)
 
 
 def _find_root(f: Callable[[float], float], guess: float) -> float:
@@ -111,7 +119,9 @@ class RedoxCouple(CellModel):
 
     # Deviation of the concentration of R from its bulk value in each cell
     _u: npt.NDArray[np.float64] = field(init=False, repr=False, compare=False)
+    _surface: float = field(init=False, repr=False, compare=False)  # R at the electrode
     _E_int: float = field(init=False, repr=False, compare=False)  # without ohmic drop
+    _E_applied: float = field(init=False, repr=False, compare=False)
     _inverse: dict[float, npt.NDArray[np.float64]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -128,10 +138,12 @@ class RedoxCouple(CellModel):
         if not math.isfinite(self.E0):
             raise ParameterError(f"E0 = {self.E0} must be finite")
         self._u = np.zeros(_N_CELLS)
+        self._surface = self.c
         self._nf = self.n * _F / (_R * _T)
         self._nFA = self.n * _F * self.A
         self._total = self.c * (1 + _OXIDISED_FRACTION)
         self._E_int = self.E0 + math.log(_OXIDISED_FRACTION) / self._nf
+        self._E_applied = self._E_int
         h = _FIRST_CELL * math.sqrt(self.D / 1e-9) * _GROWTH ** np.arange(_N_CELLS)
         exchange = self.D / ((h[1:] + h[:-1]) / 2)
         operator = np.zeros((_N_CELLS, _N_CELLS))
@@ -146,7 +158,9 @@ class RedoxCouple(CellModel):
     def apply_potential(self, E: float, dt: float) -> tuple[float, float]:
         """Hold `E` for `dt`; see `CellModel.apply_potential`."""
         I = charge = 0.0
-        for fraction in _SUB_STEPS:
+        jumped = abs(E - self._E_applied) > _JUMP
+        self._E_applied = E
+        for fraction in _FINE_SUB_STEPS if jumped else _SUB_STEPS:
             h = max(dt * fraction, _MIN_DT)
             flux = self._prepare(h)
             before = self._E_int
@@ -166,7 +180,25 @@ class RedoxCouple(CellModel):
             before = self._E_int
             self._E_int = self._solve(lambda _: I, flux, h)
             self._commit(flux(self._E_int), before, h)
-        return self._E_int + I * self.Rs, I * dt
+        self._E_applied = self._E_int + I * self.Rs
+        return self._E_applied, I * dt
+
+    def impedance(self, f: float) -> complex:
+        """Return the impedance for kinetics, semi-infinite diffusion, Cdl and Rs."""
+        omega = 2 * math.pi * f
+        oxidation, reduction = self._rates(self._E_int)
+        slope = self._nf * (
+            (1 - self.alpha) * oxidation * self._surface
+            + self.alpha * reduction * (self._total - self._surface)
+        )
+        diffusion = 1 + (oxidation + reduction) / cmath.sqrt(1j * omega * self.D)
+        admittance = self._nFA * slope / diffusion + 1j * omega * self.Cdl
+        return self.Rs + 1 / admittance
+
+    def _rates(self, E_int: float) -> tuple[float, float]:
+        """Return the rate constants of oxidation and reduction in m/s."""
+        x = max(-300.0, min(300.0, self._nf * (E_int - self.E0)))
+        return self.k0 * math.exp((1 - self.alpha) * x), self.k0 * math.exp(-self.alpha * x)
 
     def _solve(
         self, supplied: Callable[[float], float], flux: Callable[[float], float], h: float
@@ -186,7 +218,7 @@ class RedoxCouple(CellModel):
         key = float(f"{h:.9g}")
         inverse = self._inverse.get(key)
         if inverse is None:
-            if len(self._inverse) >= 64:
+            if len(self._inverse) >= 256:
                 self._inverse.clear()
             inverse = np.linalg.inv(np.eye(_N_CELLS) + h * self._operator)
             self._inverse[key] = inverse
@@ -197,9 +229,7 @@ class RedoxCouple(CellModel):
         resistance = float(self._response[0]) + self._h0 / (2 * self.D)
 
         def flux(E_int: float) -> float:
-            x = max(-300.0, min(300.0, self._nf * (E_int - self.E0)))
-            oxidation = self.k0 * math.exp((1 - self.alpha) * x)
-            reduction = self.k0 * math.exp(-self.alpha * x)
+            oxidation, reduction = self._rates(E_int)
             total = oxidation + reduction
             return (total * free - reduction * self._total) / (1 + total * resistance)
 
@@ -208,4 +238,5 @@ class RedoxCouple(CellModel):
     def _commit(self, flux: float, E_before: float, h: float) -> float:
         """Complete a sub-step and return the total current."""
         self._u = self._free - flux * self._response
+        self._surface = self.c + float(self._u[0]) - flux * self._h0 / (2 * self.D)
         return self._nFA * flux + self.Cdl * (self._E_int - E_before) / h

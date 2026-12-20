@@ -10,13 +10,12 @@ from denstat.info import DeviceInfo
 from denstat.recipes.base import (
     POT_COLUMNS,
     Recipe,
+    check_count,
     check_potential,
     check_scan,
     register_recipe,
 )
 from denstat.sequence import Item, Sequence, loop, ramp, sample
-
-_MAX_CYCLES = 65535  # the loop and cycle columns are uint16
 
 
 @register_recipe("CV", version=1)
@@ -61,12 +60,7 @@ class CV(Recipe):
         if self.E_end is not None:
             check_potential(info, E_end=self.E_end)
         check_scan(info, self.scan_rate, self.E_step)
-        if (
-            isinstance(self.n_cycles, bool)
-            or not isinstance(self.n_cycles, int)
-            or not 1 <= self.n_cycles <= _MAX_CYCLES
-        ):
-            raise ParameterError(f"n_cycles = {self.n_cycles!r} is not from 1 to {_MAX_CYCLES}")
+        check_count(n_cycles=self.n_cycles)
         if self.E_vertex1 == self.E_vertex2:
             raise ParameterError("E_vertex1 and E_vertex2 are equal")
 

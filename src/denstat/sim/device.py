@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -17,6 +18,8 @@ from denstat.methods import check_payload
 from denstat.protocol import ErrorCode, MsgType, decode_map, encode_message
 from denstat.sequence import resolve_items
 from denstat.sim.analog import AnalogFrontEnd, State
+from denstat.sim.base import SimRun
+from denstat.sim.eis import EisRun
 from denstat.sim.engine import SequenceRun
 from denstat.sim.models import CellModel, Randles
 from denstat.transport import POLL_INTERVAL
@@ -36,6 +39,14 @@ _EIS_PARAMS: dict[str, dict[str, Any]] = {
     "min_cycles": {"type": "int", "min": 1, "max": 1000, "default": 3},
     "min_t_per_point": {"type": "float", "unit": "s", "min": 0.0, "default": 0.0},
     "t_equilibrate": {"type": "float", "unit": "s", "min": 0.0, "default": 0.0},
+}
+
+
+# Run in place of techniques announced with SimConfig.extra_techniques
+_PLACEHOLDER: dict[str, Any] = {
+    "mode": "pot",
+    "columns": [0, 1, 2],
+    "items": [{"seg": "hold", "value": 0.0, "t": 1.0, "sample": {"interval": 0.1}}],
 }
 
 
@@ -60,7 +71,8 @@ class SimConfig:
     heartbeat_s : float
         Heartbeat timeout during a run in s.
     extra_techniques : mapping
-        Additional entries for ``INFO.techniques``.
+        Additional entries for ``INFO.techniques``. Their parameters are validated, but
+        running them only holds 0 V for 1 s and sends 10 points of t, E and I.
     """
 
     variant: str = "HR"
@@ -146,9 +158,9 @@ class SimDevice:
             config.seed,
         )
         self._last_update = self._last_frame = clock()
-        self._method: dict[str, Any] | None = None
+        self._method: Callable[..., SimRun] | None = None
         self._method_id = 0
-        self._run: SequenceRun | None = None
+        self._run: SimRun | None = None
         self._event_seq = 0
         self._after_reply: Callable[[], None] | None = None
         self._handlers: dict[int, Callable[[dict[str, Any]], _Reply]] = {
@@ -253,13 +265,18 @@ class SimDevice:
         except ParameterError as exc:
             raise _Nack(ErrorCode.BAD_PARAM, str(exc)) from exc
         common = payload.get("common", {})
-        if payload["technique"] != "SEQUENCE" or any((common.get("trigger") or {}).values()):
+        if any((common.get("trigger") or {}).values()):
             raise _Nack(ErrorCode.UNSUPPORTED, "not implemented in the simulator yet")
-        self._method = {
-            "items": resolve_items(params, self._parsed_info),
-            "params": params,
-            "common": common,
-        }
+        technique = payload["technique"]
+        if technique == "EIS":
+            self._method = partial(EisRun, params=params, common=common)
+        else:
+            if technique != "SEQUENCE":
+                if self._info["techniques"][technique].get("output", "data") != "data":
+                    raise _Nack(ErrorCode.UNSUPPORTED, "only output 'data' can be simulated")
+                params = _PLACEHOLDER
+            items = resolve_items(params, self._parsed_info)
+            self._method = partial(SequenceRun, items=items, params=params, common=common)
         self._method_id = self._method_id % 0xFFFF + 1
         reply = {"method_id": self._method_id, "est_duration": duration, "est_points": points}
         return MsgType.ACK, reply
@@ -269,7 +286,7 @@ class SimDevice:
         if self._method is None or payload.get("method_id") != self._method_id:
             raise _Nack(ErrorCode.NOT_LOADED, "method_id")
         self._advance()
-        self._run = SequenceRun(
+        self._run = self._method(
             method_id=self._method_id,
             analog=self._analog,
             send=self._send_unsolicited,
@@ -278,7 +295,6 @@ class SimDevice:
             backlog=self._backlog,
             speed=self._config.speed,
             max_sample_rate=self._parsed_info.max_sample_rate,
-            **self._method,
         )
         self._after_reply = self._run.start
         return MsgType.ACK, {}

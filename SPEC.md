@@ -1,6 +1,15 @@
-# pydenstat — Specification v0.5
+# pydenstat — Specification v0.6
 
 ## Changelog
+
+**v0.6** (2026-12-20)
+- Trains: sampling independent of other segments, common averaging window, meaning of `E`
+  and `E_set` (§5.1.3).
+- DPV, SWV: `E_pulse` and `amplitude` are positive and follow the scan direction. CCD gets
+  `t_interval`. PAD averages the last 20 % of each sampled step (§5.2).
+- EIS: frequency grid, number of cycles and result columns defined (§5.3, §6.4).
+- Simulator: what `extra_techniques` do when run (§7). New modules `eis.py`, `sim/eis.py`,
+  `sim/base.py` (§8).
 
 **v0.5** (2026-12-20)
 - CV records no turning point twice; `cycle` column derived for CV, CA and CP (§5.2).
@@ -426,7 +435,7 @@ optional `"sample"` (§5.1.3) and optional `"stop"` (§5.1.4).
 | `hold` | `value`, `t` | hold E (pot) or I (gal) at `value` for `t`. `t: null` = until a stop condition fires (requires `stop`) |
 | `ramp` | `from`, `to`, `rate`, `step` | staircase ramp from `from` to `to`, increment `step` > 0 (sign follows direction), at `rate` > 0 (V/s or A/s), see below. `from: null` = continue from current value |
 | `pulse_train` | `base_from`, `base_to`, `base_step`, `pulse`, `t_pulse`, `t_period`, `pulse_step?`, `n_pulses?` | staircase of base values; each period holds `base` for `t_period − t_pulse`, then applies `base + pulse` for the final `t_pulse`. `pulse_step` (signed, default 0) is added to `pulse` after every period. `n_pulses` sets the number of periods and is required if `base_step` is 0; otherwise it follows from the staircase. Covers DPV/NPV-style waveforms |
-| `square_train` | `base_from`, `base_to`, `base_step`, `amplitude`, `frequency` | Osteryoung square wave: on each base level, forward half-cycle at `base + amplitude`, reverse at `base − amplitude` |
+| `square_train` | `base_from`, `base_to`, `base_step`, `amplitude`, `frequency` | Osteryoung square wave: on each base level, forward half-cycle at `base + amplitude`, reverse at `base − amplitude`. `amplitude` may be negative, for cathodic scans |
 | `ocp` | `t` | open circuit (cell relay open or CE high-Z, **[TBD-HW]**), measure E only |
 | `set_io` | `dout: [bool\|null ×4]`, `aout: float\|null`, `trigger_pulse_s: float\|null` | zero-duration: change aux outputs (null = unchanged) |
 | `wait_trigger` | `edge`, `timeout` | pause (holding current value) until trigger in; `timeout` 0 = forever |
@@ -465,6 +474,11 @@ loops is not limited; the *description* is limited to `INFO.sequence.max_segment
 - For `pulse_train` / `square_train` the device emits one row per period with
   `I_fwd` and `I_rev` samples and `I = I_fwd − I_rev`. For `pulse_train`, `I_rev` is the
   base sampled just before the pulse and `I_fwd` the end of the pulse.
+  Both are averaged over the same time: `avg` × the pulse duration (or half-cycle).
+  `E` and `E_set` are the base value (for `square_train` the level between both
+  half-cycles); if `base_step` is 0 they are the pulse value. `t` is the end of the period.
+- Trains have their own sampling setting: they accept `{"per_step": "end"}` (default) or
+  `points`, inherit it only from the previous train, and do not affect other segments.
 - If `"points"` is given, the device instead emits one row per listed sample, with `I` the
   sampled current and `tag` 1 = pulse/forward (`"pulse_end"`) or 2 = base/reverse
   (`"base_end"`). `tag` is 0 for all other rows.
@@ -496,11 +510,11 @@ Each recipe is a driver class that compiles to a `Sequence` (§6.3). Reference d
 | `CP` | `steps: [(I, t)]`, `t_interval`, `E_limits` | `hold` per step (gal) + stop on E outside limits (`action: "end"`) |
 | `LSV` | `E_begin`, `E_end`, `scan_rate`, `E_step` | `ramp`, `per_step: "end"` |
 | `CV` | `E_begin`, `E_vertex1`, `E_vertex2`, `scan_rate`, `E_step`, `n_cycles`, `E_end?` | loop `n_cycles` × [`ramp` → v1, `ramp` → v2, `ramp` → begin]; last leg ends at `E_end` if given (compiled as a loop of `n_cycles − 1` plus the last cycle written out) |
-| `DPV` | `E_begin`, `E_end`, `E_step`, `E_pulse`, `t_pulse`, `scan_rate` | `pulse_train` with `t_period = E_step/scan_rate` |
-| `SWV` | `E_begin`, `E_end`, `E_step`, `amplitude`, `frequency` | `square_train` |
+| `DPV` | `E_begin`, `E_end`, `E_step`, `E_pulse`, `t_pulse`, `scan_rate` | `pulse_train` with `t_period = E_step/scan_rate`; `E_pulse` > 0, applied in scan direction |
+| `SWV` | `E_begin`, `E_end`, `E_step`, `amplitude`, `frequency` | `square_train`; `amplitude` > 0, forward half-cycle in scan direction |
 | `NPV` | `E_base`, `E_begin`, `E_end`, `E_step`, `t_pulse`, `t_period` | `pulse_train` with `base_step` 0, `pulse = E_begin − E_base`, `pulse_step` = ±`E_step`, `n_pulses` from the range |
-| `CCD` (galvanostatic charge–discharge) | `I_charge`, `I_discharge`, `E_max`, `E_min`, `n_cycles`, `t_rest` | loop: `hold`(gal, +I) stop E≥E_max → `hold` rest → `hold`(gal, −I) stop E≤E_min → rest. Both currents are given as positive magnitudes; charge/discharge holds use `t: null`; rest is a 0 A hold, omitted if `t_rest` is 0 |
-| `PAD` (pulsed amperometric detection) | `[(E, t, sample?)]`, `n_repeats` | loop of `hold`s, sampling only flagged steps |
+| `CCD` (galvanostatic charge–discharge) | `I_charge`, `I_discharge`, `E_max`, `E_min`, `n_cycles`, `t_rest`, `t_interval` | loop: `hold`(gal, +I) stop E≥E_max → `hold` rest → `hold`(gal, −I) stop E≤E_min → rest. Both currents are given as positive magnitudes; charge/discharge holds use `t: null`; rest is a 0 A hold, omitted if `t_rest` is 0 |
+| `PAD` (pulsed amperometric detection) | `[(E, t, sample?)]`, `n_repeats` | loop of `hold`s with `record: false`; flagged steps are ramps with a single level, giving one point averaged over the last 20 % |
 
 Common recipe options (all recipes): `current_range`, `bandwidth`, `pretreatment`
 (list of `(E, t)` → `hold`s with `record: false`), `equilibration_t` (`hold` at the
@@ -509,8 +523,8 @@ first value, `record: false`), `cell_off_at_end`, `trigger`, `mux_channel`.
 Rules:
 - For CV, if `E_end` is omitted the last cycle ends at `E_begin`. One point is recorded at
   `E_begin`; all ramps then use `from: null`, so no turning point is recorded twice.
-- The driver adds the column `cycle`, counting from 0: the cycle for CV, the step index for
-  CA and CP.
+- The driver adds the column `cycle`, counting from 0: the cycle for CV and CCD, the
+  repetition for PAD, the step index for CA and CP.
 - CP applies `E_limits` during `equilibration_t` as well; `E_limits: null` disables them.
 - `pretreatment` is always potentiostatic. `OCP` does not support `equilibration_t`.
 - For DPV/SWV/NPV `I` = `I_fwd − I_rev`.
@@ -527,7 +541,9 @@ Rules:
 Params per the `INFO.techniques.EIS.params` schema: `E_dc` (float or `"ocp"`),
 `amplitude` (V peak), `f_start`, `f_end`, `points_per_decade`, `min_cycles`,
 `min_t_per_point`, `t_equilibrate`. Frequencies are log-spaced from `f_start` to `f_end`
-(either direction). Output: `EIS_POINT` messages. Future `GEIS` (galvanostatic) uses
+(either direction), both included: n = ⌈|log10(f_end/f_start)| · points_per_decade⌉ equal
+intervals. Each frequency is measured for a whole number of cycles, at least `min_cycles`
+and at least `min_t_per_point`. Output: `EIS_POINT` messages. Future `GEIS` (galvanostatic) uses
 the same output and would be announced in `INFO.techniques`.
 `EIS` does not support the recipe options `pretreatment` and `equilibration_t`; setting
 them raises `ParameterError`. Use `t_equilibrate`.
@@ -589,7 +605,8 @@ denstat.CV(E_begin, E_vertex1, E_vertex2, scan_rate, E_step=0.001, n_cycles=1, E
 denstat.DPV(E_begin, E_end, E_step, E_pulse, t_pulse, scan_rate, **common)
 denstat.SWV(E_begin, E_end, E_step, amplitude, frequency, **common)
 denstat.NPV(E_base, E_begin, E_end, E_step, t_pulse, t_period, **common)
-denstat.CCD(I_charge, I_discharge, E_max, E_min, n_cycles=1, t_rest=0.0, current_range=..., **common)
+denstat.CCD(I_charge, I_discharge, E_max, E_min, n_cycles=1, t_rest=0.0, t_interval=0.1,
+            current_range=..., **common)
 denstat.PAD(steps=[(E, t, sample), ...], n_repeats=1, **common)
 denstat.EIS(E_dc, amplitude, f_start, f_end, points_per_decade=10, min_cycles=3,
             min_t_per_point=0.0, t_equilibrate=0.0, **common)
@@ -666,7 +683,8 @@ class Result:
     @classmethod
     def load(cls, path) -> "Result"
 ```
-- For EIS, `data` has `f, Z_re, Z_im, Z_abs, phase_deg, E_dc, I_dc, E_ac, I_ac, current_range, flags`.
+- For EIS, `data` has `f, Z_re, Z_im, Z_abs, phase_deg, E_dc, I_dc, E_ac, I_ac, current_range, flags,
+  n_cycles, t`.
 - **File format**: CSV with a header row of column names (SI units in the header,
   e.g. `t [s]`), plus a JSON sidecar containing method, device info, calibration
   status, timestamps (ISO 8601, UTC), driver version, events, and `"format": "denstat-result/1"`.
@@ -711,7 +729,8 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   Recipes are never special-cased in the simulator. This guarantees recipes are tested
   through the same path as on hardware.
 - `SimConfig(extra_techniques={...})` lets tests announce an extra native technique
-  with an inline schema, to test the generic `Method` path.
+  with an inline schema, to test the generic `Method` path. The simulator validates the
+  parameters; running it holds 0 V for 1 s and sends 10 points of `t`, `E`, `I`.
 - Single readings: the cell state advances in wall-clock time. With the cell off, I = 0 and
   E is the open-circuit potential. `E_ce` is modelled as −E (no drop between RE and CE).
   `noise_rel` applies to E and I, `noise_abs` (A) to I only. Current beyond full scale is
@@ -737,11 +756,13 @@ pydenstat/
     methods.py            # Method base, generic Method, validation, schema checker
     sequence.py           # SEQUENCE builder (segments, loops, sample, stop)
     recipes/              # one module per recipe + registry (__init__.py)
+    eis.py                # EIS method
     results.py            # Chunk, Result, save/load
     info.py               # DeviceInfo, Status, Reading dataclasses
     errors.py
     discovery.py          # list_devices
-    sim/                  # simulator: device.py, engine.py, analog.py, models.py, redox.py
+    sim/                  # simulator: device.py, base.py, engine.py, eis.py,
+                          # analog.py, models.py, redox.py
   tests/                  # pytest
   examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
                           # custom_sequence.py, custom_recipe.py

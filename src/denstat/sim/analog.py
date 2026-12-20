@@ -126,3 +126,18 @@ class AnalogFrontEnd:
         I_meas = min(max(I + noise_I * scale, -full_scale), full_scale)  # ADC saturates
         overload = abs(I) > full_scale
         return E_meas, I_meas, PointFlag.CURRENT_OVERLOAD if overload else PointFlag(0)
+
+    @property
+    def full_scale(self) -> float:
+        """Full scale of the active range in A."""
+        return self._ranges[self.active_range]
+
+    def impedance(self, f: float) -> complex:
+        """Return the impedance of the cell in its present state, in Ω."""
+        return self._cell.impedance(f)
+
+    def gain_noise(self, I: float, n_avg: int) -> complex:
+        """Return a noisy complex factor close to 1 for a signal of amplitude `I`."""
+        re, im = self._rng.standard_normal(2).tolist()
+        sigma = math.hypot(self._noise_rel, self._noise_abs / I) / math.sqrt(n_avg)
+        return 1 + sigma * complex(re, im)

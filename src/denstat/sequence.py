@@ -5,7 +5,7 @@ The builder functions return plain dictionaries in the protocol's format.
 
 import copy
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,17 +31,34 @@ _COMMON_FIELDS = {"seg", "label", "mode", "record", "sample", "stop"}
 _FIELDS = {
     "hold": {"value", "t"},
     "ramp": {"from", "to", "rate", "step"},
+    "pulse_train": {
+        "base_from",
+        "base_to",
+        "base_step",
+        "pulse",
+        "t_pulse",
+        "t_period",
+        "pulse_step",
+        "n_pulses",
+    },
+    "square_train": {"base_from", "base_to", "base_step", "amplitude", "frequency"},
     "ocp": {"t"},
     "set_range": {"current_range", "bandwidth"},
 }
-_LATER = {"pulse_train", "square_train", "set_io", "wait_trigger"}
+_LATER = {"set_io", "wait_trigger"}
+TRAINS = {"pulse_train", "square_train"}
+_SAMPLE_POINTS = {"pulse_end", "base_end"}
 
 
 # --- Builder ------------------------------------------------------------------------
 
 
 def sample(
-    *, interval: float | None = None, per_step: str | None = None, avg: float | None = None
+    *,
+    interval: float | None = None,
+    per_step: str | None = None,
+    points: list[str] | None = None,
+    avg: float | None = None,
 ) -> dict[str, Any]:
     """Describe when points are recorded.
 
@@ -51,11 +68,14 @@ def sample(
         Record periodically, every `interval` s.
     per_step : str, optional
         For ramps: ``"end"`` or ``"start"`` records one averaged point per step,
-        ``"all"`` records every ADC sample.
+        ``"all"`` records every ADC sample. For trains, ``"end"`` records one point per
+        period, which is the default.
+    points : list of str, optional
+        For trains: record ``"pulse_end"`` and/or ``"base_end"`` as separate points.
     avg : float, optional
         Fraction of each step to average over, 0 to 1; default 0.2.
     """
-    given = {"interval": interval, "per_step": per_step, "avg": avg}
+    given = {"interval": interval, "per_step": per_step, "points": points, "avg": avg}
     return {key: value for key, value in given.items() if value is not None}
 
 
@@ -116,6 +136,86 @@ def ramp(start: float | None, to: float, *, rate: float, step: float, **options:
         Common segment options; see `hold`.
     """
     return _segment("ramp", {"from": start, "to": to, "rate": rate, "step": step}, options)
+
+
+def pulse_train(
+    base_from: float,
+    base_to: float,
+    base_step: float,
+    *,
+    pulse: float,
+    t_pulse: float,
+    t_period: float,
+    pulse_step: float | None = None,
+    n_pulses: int | None = None,
+    **options: Any,
+) -> Item:
+    """Apply pulses on a staircase. Each period ends with its pulse.
+
+    Parameters
+    ----------
+    base_from, base_to : float
+        First and last base value.
+    base_step : float
+        Positive step height; 0 for a constant base, which needs `n_pulses`.
+    pulse : float
+        Signed height of the first pulse, relative to the base.
+    t_pulse, t_period : float
+        Duration of a pulse and of a whole period in s.
+    pulse_step : float, optional
+        Signed change of the pulse height from pulse to pulse.
+    n_pulses : int, optional
+        Number of periods, for a constant base only.
+    **options
+        Common segment options; see `hold`.
+    """
+    fields: Item = {
+        "base_from": base_from,
+        "base_to": base_to,
+        "base_step": base_step,
+        "pulse": pulse,
+        "t_pulse": t_pulse,
+        "t_period": t_period,
+    }
+    if pulse_step is not None:
+        fields["pulse_step"] = pulse_step
+    if n_pulses is not None:
+        fields["n_pulses"] = n_pulses
+    return _segment("pulse_train", fields, options)
+
+
+def square_train(
+    base_from: float,
+    base_to: float,
+    base_step: float,
+    *,
+    amplitude: float,
+    frequency: float,
+    **options: Any,
+) -> Item:
+    """Apply a square wave on a staircase, one cycle per step.
+
+    Parameters
+    ----------
+    base_from, base_to : float
+        First and last base value.
+    base_step : float
+        Positive step height.
+    amplitude : float
+        Signed amplitude; the forward half-cycle at ``base + amplitude`` comes first.
+    frequency : float
+        Frequency in Hz.
+    **options
+        Common segment options; see `hold`.
+    """
+    fields = {
+        "base_from": base_from,
+        "base_to": base_to,
+        "base_step": base_step,
+        "amplitude": amplitude,
+        "frequency": frequency,
+    }
+    return _segment("square_train", fields, options)
 
 
 def ocp(t: float | None, **options: Any) -> Item:
@@ -198,6 +298,37 @@ def ramp_levels(start: float, to: float, step: float, include_start: bool) -> li
     return [to if k == count else start + k * signed for k in range(first, count + 1)]
 
 
+def count_periods(item: Item) -> int:
+    """Return the number of periods of a pulse or square train."""
+    if item["base_step"] == 0:
+        return int(item["n_pulses"])
+    steps: float = abs(item["base_to"] - item["base_from"]) / item["base_step"]
+    return math.ceil(steps - _EPS) + 1
+
+
+def train_window(item: Item) -> float:
+    """Return the time in s over which both samples of a period are averaged."""
+    t_pulse: float = 0.5 / item["frequency"] if item["seg"] == "square_train" else item["t_pulse"]
+    avg: float = item["sample"]["avg"]
+    return avg * t_pulse
+
+
+def train_levels(item: Item) -> Iterator[tuple[float, float, str]]:
+    """Yield value, duration in s and phase (``"base"``, ``"pulse"``) of a valid train."""
+    if item["base_step"] == 0:
+        bases = [item["base_from"]] * item["n_pulses"]
+    else:
+        bases = ramp_levels(item["base_from"], item["base_to"], item["base_step"], True)
+    for k, base in enumerate(bases):
+        if item["seg"] == "square_train":
+            half = 0.5 / item["frequency"]
+            yield base + item["amplitude"], half, "pulse"
+            yield base - item["amplitude"], half, "base"
+        else:
+            yield base, item["t_period"] - item["t_pulse"], "base"
+            yield base + item["pulse"] + k * item.get("pulse_step", 0.0), item["t_pulse"], "pulse"
+
+
 def _number(item: Item, key: str, path: str, *, positive: bool = False) -> float:
     if key not in item:
         raise ParameterError(f"{path}: {key} is missing")
@@ -260,6 +391,7 @@ class _Resolver:
         self.n_loops = 0
         self.sample: dict[str, Any] = {"interval": DEFAULT_INTERVAL}
         self.interval = DEFAULT_INTERVAL
+        self.train_sample: dict[str, Any] = {"per_step": "end", "avg": DEFAULT_AVG}
 
     def resolve(self, items: Any, path: str, depth: int) -> list[Item]:
         if not isinstance(items, list) or not items:
@@ -310,6 +442,11 @@ class _Resolver:
         resolved["index"] = self.n_segments
         self.n_segments += 1
         resolved["stop"] = self._stops(item.get("stop"), path, depth)
+        if kind in TRAINS:
+            if "sample" in item:
+                self._set_train_sample(item["sample"], path)
+            resolved["sample"] = dict(self.train_sample)
+            return resolved
         if "sample" in item:
             self._set_sample(item["sample"], path, steps=kind == "ramp")
         resolved["sample"] = dict(self.sample)
@@ -338,10 +475,28 @@ class _Resolver:
             raise ParameterError(f"{path}: per_step sampling is only possible for ramps")
         if set(given) - {"per_step", "avg"} or given["per_step"] not in ("end", "start", "all"):
             raise ParameterError(f"{path}: invalid sample setting {given!r}")
+        self.sample = {"per_step": given["per_step"], "avg": self._avg(given, path)}
+
+    def _set_train_sample(self, given: Any, path: str) -> None:
+        """Set the sampling of trains, which is independent of other segments."""
+        if not isinstance(given, dict) or ("points" in given) == ("per_step" in given):
+            raise ParameterError(f"{path}: sample of a train needs either per_step or points")
+        points = given.get("points")
+        if (
+            set(given) - {"per_step", "points", "avg"}
+            or given.get("per_step", "end") != "end"
+            or ("points" in given and (not isinstance(points, list) or not points))
+            or not set(points or []) <= _SAMPLE_POINTS
+        ):
+            raise ParameterError(f"{path}: invalid sample setting {given!r} for a train")
+        self.train_sample = {**given, "avg": self._avg(given, path)}
+
+    @staticmethod
+    def _avg(given: dict[str, Any], path: str) -> float:
         avg = _number({"avg": DEFAULT_AVG, **given}, "avg", path, positive=True)
         if avg > 1:
             raise ParameterError(f"{path}: avg = {avg} is above 1")
-        self.sample = {"per_step": given["per_step"], "avg": avg}
+        return avg
 
     def _stops(self, stops: Any, path: str, depth: int) -> list[dict[str, Any]]:
         if stops is None:
@@ -472,6 +627,18 @@ def _walk_segment(item: Item, path: str, state: _State, info: DeviceInfo) -> Est
         state.value = setpoint("value")
         return _timed(item["t"], item)
 
+    if kind in TRAINS:
+        duration = _check_train(item, path, info)
+        extremes = list(_train_extremes(item))
+        for value in extremes:
+            if not low - _EPS <= value <= high + _EPS:
+                raise ParameterError(
+                    f"{path}: reaches {value:g} {unit}, outside {low} to {high} {unit}"
+                )
+        state.value = None if item["stop"] else extremes[-1]
+        n_points = count_periods(item) * len(item["sample"].get("points", [0]))
+        return duration, n_points if item.get("record", True) else 0
+
     to = setpoint("to")
     explicit = item.get("from") is not None
     start = setpoint("from") if explicit else state.value
@@ -495,6 +662,53 @@ def _walk_segment(item: Item, path: str, state: _State, info: DeviceInfo) -> Est
     return _timed(duration, item)
 
 
+def _check_train(item: Item, path: str, info: DeviceInfo) -> float:
+    """Check the fields of a train and return its duration in s."""
+    for key in ("base_from", "base_to"):
+        _number(item, key, path)
+    step = _number(item, "base_step", path)
+    period: float
+    if item["seg"] == "square_train":
+        _number(item, "base_step", path, positive=True)
+        _number(item, "amplitude", path)
+        period = 1 / _number(item, "frequency", path, positive=True)
+        shortest, name = period / 2, "half a cycle"
+    else:
+        _number(item, "pulse", path)
+        _number({"pulse_step": 0.0, **item}, "pulse_step", path)
+        t_pulse = _number(item, "t_pulse", path, positive=True)
+        period = _number(item, "t_period", path, positive=True)
+        if t_pulse >= period:
+            raise ParameterError(f"{path}: t_pulse = {t_pulse} s must be shorter than t_period")
+        shortest, name = min(t_pulse, period - t_pulse), "a pulse or the time between pulses"
+        n_pulses = item.get("n_pulses")
+        if step < 0:
+            raise ParameterError(f"{path}: base_step = {step} must not be negative")
+        if step == 0:
+            if isinstance(n_pulses, bool) or not isinstance(n_pulses, int) or n_pulses < 1:
+                raise ParameterError(f"{path}: a constant base needs a positive n_pulses")
+            if item["base_from"] != item["base_to"]:
+                raise ParameterError(f"{path}: base_step = 0, but base_from and base_to differ")
+        elif n_pulses is not None:
+            raise ParameterError(f"{path}: n_pulses is only allowed if base_step is 0")
+    if shortest * info.max_sample_rate < 1 - _EPS:
+        raise ParameterError(f"{path}: {name} is shorter than {1 / info.max_sample_rate} s")
+    return count_periods(item) * period
+
+
+def _train_extremes(item: Item) -> Iterator[float]:
+    """Yield the outermost values of a train, ending with its last value."""
+    first, last = item["base_from"], item["base_to"]
+    yield first
+    yield last
+    if item["seg"] == "square_train":
+        amplitude = item["amplitude"]
+        yield from (first + amplitude, first - amplitude, last + amplitude, last - amplitude)
+    else:
+        growth = (count_periods(item) - 1) * item.get("pulse_step", 0.0)
+        yield from (first + item["pulse"], last + item["pulse"] + growth)
+
+
 def _timed(duration: float | None, item: Item) -> Estimate:
     """Estimate a segment sampled periodically."""
     recording = item.get("record", True)
@@ -511,10 +725,12 @@ __all__ = [
     "hold",
     "loop",
     "ocp",
+    "pulse_train",
     "ramp",
     "ramp_levels",
     "resolve_items",
     "sample",
     "set_range",
+    "square_train",
     "stop",
 ]

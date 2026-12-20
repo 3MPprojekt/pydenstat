@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import denstat
-from denstat import Chunk, Device, Event, Method, Result, Sequence
+from denstat import Chunk, Device, Event, Result, Sequence
 from denstat.framing import encode_frame
 from denstat.protocol import MsgType, encode_data_block, encode_message
 from denstat.sequence import hold, loop, ocp, ramp, sample, set_range, stop
@@ -322,14 +322,11 @@ def test_real_time_speed() -> None:
     assert len(arrivals) >= 3  # data arrives during the run, not only at the end
 
 
-def test_unimplemented_techniques_are_rejected_by_the_simulator() -> None:
+def test_unimplemented_options_are_rejected_by_the_simulator() -> None:
     with denstat.connect(simulate=True) as dev:
-        for method in (
-            Method("EIS", {"E_dc": 0.0, "f_start": 1e3, "f_end": 1.0}),
-            Sequence([hold(0, 1)], trigger={"wait_in": True}),
-        ):
-            with pytest.raises(denstat.DeviceError, match="not implemented"):
-                dev.run_blocking(method)
+        method = Sequence([hold(0, 1)], trigger={"wait_in": True})
+        with pytest.raises(denstat.DeviceError, match="not implemented"):
+            dev.run_blocking(method)
 
 
 def test_simulator_validates_like_firmware() -> None:
@@ -510,7 +507,7 @@ def test_unknown_and_invalid_events(scripted: Any) -> None:
     transport, handle = scripted
     future = encode_message(MsgType.EVENT, 0, {"t": 1.0, "kind": "future", "x": [1]})
     invalid = encode_message(MsgType.EVENT, 0, {"kind": "no time"})
-    other = encode_message(MsgType.EIS_POINT, 0, {"index": 0})
+    other = encode_message(MsgType.EIS_POINT, 0, {"index": 0})  # incomplete
     transport.rx.put(future + invalid + other + done(0))
     assert handle.result(timeout=2).events == [Event(1.0, "future", {"x": [1]})]
 

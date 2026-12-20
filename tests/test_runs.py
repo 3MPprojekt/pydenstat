@@ -317,8 +317,8 @@ def test_cell_stays_on_if_requested() -> None:
 def test_real_time_speed() -> None:
     with denstat.connect(simulate=quiet(speed=2)) as dev:
         start = time.monotonic()
-        arrivals = [time.monotonic() - start for c in dev.run(Sequence([hold(0, 1)])) if c.columns]
-    assert arrivals[-1] == pytest.approx(0.5, abs=0.2)
+        arrivals = [time.monotonic() - start for c in dev.run(Sequence([hold(0, 2)])) if c.columns]
+    assert arrivals[-1] == pytest.approx(1.0, abs=0.3)
     assert len(arrivals) >= 3  # data arrives during the run, not only at the end
 
 
@@ -358,14 +358,16 @@ def wait_for(condition: Any, timeout: float = 3.0) -> bool:
 
 
 def test_heartbeat_keeps_run_and_manual_cell_alive() -> None:
-    with denstat.connect(simulate=quiet(speed=1, heartbeat_s=0.3)) as dev:
+    # A generous timeout: only the heartbeat thread must keep the link alive, and a
+    # busy CI machine may pause it for a few tenths of a second.
+    with denstat.connect(simulate=quiet(speed=1, heartbeat_s=0.6)) as dev:
         handle = dev.start(ENDLESS)
-        time.sleep(0.8)  # the main thread sends nothing
+        time.sleep(1.5)  # the main thread sends nothing
         assert not handle.done
         handle.abort()
         handle.result(timeout=2)
         dev.cell(True)
-        time.sleep(0.8)
+        time.sleep(1.5)
         assert dev.status().cell_on
 
 

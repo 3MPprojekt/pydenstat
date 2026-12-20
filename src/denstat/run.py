@@ -138,8 +138,13 @@ class RunHandle:
         self._n_points += sizes[0]
         if "t" in block.columns:
             self._t = float(block.columns["t"][-1])
-        self._chunks.append(block.columns)
-        self._queue.put(Chunk(columns=block.columns))
+        columns = block.columns
+        try:
+            columns = self.method.derive_columns(columns)
+        except Exception:  # a faulty recipe must not stop the reader thread
+            _log.exception("derive_columns failed; using the data as received")
+        self._chunks.append(columns)
+        self._queue.put(Chunk(columns=columns))
 
     def _on_bad_block(self, exc: ProtocolError) -> None:
         """Handle an undecodable DATA block."""

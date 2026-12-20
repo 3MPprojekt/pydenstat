@@ -16,6 +16,7 @@ from denstat.errors import (
 from denstat.info import DeviceInfo, Reading, Status
 from denstat.methods import Method
 from denstat.protocol import PointFlag
+from denstat.recipes import CA, CP, CV, LSV, OCP, Recipe, recipes, register_recipe
 from denstat.results import Chunk, Event, Result
 from denstat.run import RunHandle
 from denstat.sequence import Sequence
@@ -24,6 +25,11 @@ from denstat.sim import SimConfig
 __version__ = "0.0.1"
 
 __all__ = [
+    "CA",
+    "CP",
+    "CV",
+    "LSV",
+    "OCP",
     "BusyError",
     "Chunk",
     "ConnectionError",
@@ -39,6 +45,7 @@ __all__ = [
     "PointFlag",
     "ProtocolError",
     "Reading",
+    "Recipe",
     "Result",
     "RunHandle",
     "Sequence",
@@ -47,5 +54,7 @@ __all__ = [
     "TimeoutError",
     "__version__",
     "connect",
+    "recipes",
+    "register_recipe",
     "sim",
 ]

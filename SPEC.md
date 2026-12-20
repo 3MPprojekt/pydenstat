@@ -1,6 +1,12 @@
-# pydenstat — Specification v0.4
+# pydenstat — Specification v0.5
 
 ## Changelog
+
+**v0.5** (2026-12-20)
+- CV records no turning point twice; `cycle` column derived for CV, CA and CP (§5.2).
+- Recipe helpers, file format of saved recipes and version rule (§6.3).
+- `RedoxCouple`: SI units made explicit, default `c` is now 1 mol/m³ (= 1 mM) instead of
+  1e-3; initial state defined (§7). Model assigned to Milestone 4 (§9).
 
 **v0.4** (2026-12-20)
 - Safety: heartbeat and USB-loss rules now apply whenever the cell is on, not only during
@@ -501,7 +507,12 @@ Common recipe options (all recipes): `current_range`, `bandwidth`, `pretreatment
 first value, `record: false`), `cell_off_at_end`, `trigger`, `mux_channel`.
 
 Rules:
-- For CV, if `E_end` is omitted the last cycle ends at `E_begin`.
+- For CV, if `E_end` is omitted the last cycle ends at `E_begin`. One point is recorded at
+  `E_begin`; all ramps then use `from: null`, so no turning point is recorded twice.
+- The driver adds the column `cycle`, counting from 0: the cycle for CV, the step index for
+  CA and CP.
+- CP applies `E_limits` during `equilibration_t` as well; `E_limits: null` disables them.
+- `pretreatment` is always potentiostatic. `OCP` does not support `equilibration_t`.
 - For DPV/SWV/NPV `I` = `I_fwd − I_rev`.
 - The **driver validates** recipe parameters (fast, clear error messages) and then
   validates the compiled SEQUENCE against `INFO` (potential window, current ranges,
@@ -619,6 +630,13 @@ class MyTech(denstat.Recipe):
 ```
 Built-in recipes use the same mechanism. `denstat.recipes()` lists them;
 `Method.from_dict()` uses the registry so saved methods of any registered recipe reload.
+`compile()` should return `self.build_sequence(items, mode=…, columns=…, initial=…)`, which
+adds the common options. A recipe may override `derive_columns(columns)` to add computed
+columns to each block of data.
+
+Saved form: `{"recipe": str, "recipe_version": int, "params": {…}, "common": {…}}`; other
+methods use `"technique"` instead of the recipe fields. A recipe saved with a newer version
+than the registered one is refused, an older one loads with a warning.
 
 Common to all:
 - `Method.validate(info: DeviceInfo)` raises `denstat.ParameterError` with a clear message
@@ -679,8 +697,10 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
 ```
 - `speed=0` → as fast as possible; `speed=1` → real time.
 - Cell models (`denstat.sim`): `Resistor(R)`, `RC(R, C)` (series), `Randles(Rs, Rct, Cdl)`,
-  `RedoxCouple(E0, n=1, c=1e-3, D=1e-9, A=1e-5, k0=1e-2, alpha=0.5, Rs=0, Cdl=0)` for
+  `RedoxCouple(E0, n=1, c=1.0, D=1e-9, A=1e-5, k0=1e-2, alpha=0.5, Rs=0, Cdl=0)` for
   CV/LSV/DPV/SWV/CA via a simple 1-D finite-difference diffusion simulation (Butler–Volmer).
+  Units: mol/m³, m²/s, m², m/s, Ω, F. Initially only the reduced form is present, with a
+  trace (1e-6) of the oxidised form defining the open-circuit potential.
 - EIS on any model uses its analytic impedance plus noise.
 - The simulator must emulate: range limits and overload flag, auto-ranging with
   `range_change` events, compliance limit, `BUSY`, `ABORT`, `NACK` on invalid params, and
@@ -721,7 +741,7 @@ pydenstat/
     info.py               # DeviceInfo, Status, Reading dataclasses
     errors.py
     discovery.py          # list_devices
-    sim/                  # simulator: device.py, engine.py, analog.py, models.py
+    sim/                  # simulator: device.py, engine.py, analog.py, models.py, redox.py
   tests/                  # pytest
   examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
                           # custom_sequence.py, custom_recipe.py
@@ -742,7 +762,7 @@ pydenstat/
 3. `SEQUENCE` engine in the simulator (hold, ramp, ocp, loops, interval/per-step
    sampling, stop conditions) + run heartbeat (driver and simulator) + sequence
    builder + schema validator; `Result.save/load`.
-4. Recipe registry; OCP, CA, CP, LSV, CV recipes end-to-end.
+4. Recipe registry; OCP, CA, CP, LSV, CV recipes end-to-end; `RedoxCouple` cell model.
 5. `pulse_train`, `square_train` → DPV, SWV, NPV; CCD, PAD; native `EIS` end-to-end;
    generic `Method` path tested with a simulated extra technique.
 6. IO segments, trigger, mux; Ctrl+C/abort safety; thread safety.

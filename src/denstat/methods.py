@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy.typing as npt
+
 from denstat.errors import ParameterError
 from denstat.info import DeviceInfo
 from denstat.protocol import encode_map
@@ -196,6 +198,19 @@ class Method:
             common["auto_range_min"] = self.auto_range_min
         return common
 
+    def _options(self) -> dict[str, Any]:
+        """Return the common options as given, for `to_dict`."""
+        return {**self._common(), "trigger": self.trigger}
+
+    def _payload(self, info: DeviceInfo) -> dict[str, Any]:
+        """Return the ``METHOD_LOAD`` payload without validating it."""
+        return {
+            "technique": self.technique,
+            "params": self.params,
+            "common": self._common(),
+            "meta": {},
+        }
+
     def to_payload(self, info: DeviceInfo) -> dict[str, Any]:
         """Validate the method and return its ``METHOD_LOAD`` payload.
 
@@ -209,12 +224,7 @@ class Method:
         ParameterError
             If the method is invalid for this device.
         """
-        payload = {
-            "technique": self.technique,
-            "params": self.params,
-            "common": self._common(),
-            "meta": {},
-        }
+        payload = self._payload(info)
         payload["params"], _ = check_payload(payload, info)
         size = len(encode_map(payload))
         if size > info.sequence.max_method_bytes:
@@ -234,12 +244,26 @@ class Method:
         Stop conditions are ignored, so the values are upper bounds. A value is
         ``None`` if it is unbounded or cannot be computed.
         """
-        payload = {"technique": self.technique, "params": self.params, "common": self._common()}
-        return check_payload(payload, info)[1]
+        return check_payload(self._payload(info), info)[1]
+
+    def derive_columns(self, columns: dict[str, npt.NDArray[Any]]) -> dict[str, npt.NDArray[Any]]:
+        """Add columns computed from received ones; called for each block of data.
+
+        Parameters
+        ----------
+        columns : dict of str to ndarray
+            Columns sent by the device.
+
+        Returns
+        -------
+        dict of str to ndarray
+            All columns to pass to the user.
+        """
+        return columns
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible representation; see `from_dict`."""
-        return {"technique": self.technique, "params": self.params, "common": self._common()}
+        return {"technique": self.technique, "params": self.params, "common": self._options()}
 
     @staticmethod
     def from_dict(data: Mapping[str, Any]) -> "Method":
@@ -250,9 +274,12 @@ class Method:
         ParameterError
             If `data` is not a valid representation.
         """
+        from denstat.recipes.base import recipe_from_dict
         from denstat.sequence import Sequence
 
         try:
+            if "recipe" in data:
+                return recipe_from_dict(dict(data))
             params, common = dict(data["params"]), dict(data["common"])
             if data["technique"] == "SEQUENCE":
                 return Sequence(**params, **common)

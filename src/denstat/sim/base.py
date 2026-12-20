@@ -150,6 +150,7 @@ class SimRun(ABC):
         current_range = self._common.get("current_range", "auto")
         self._analog.fixed_range = None if current_range == "auto" else current_range
         self._analog.auto_range_min = self._common.get("auto_range_min")
+        self._analog.bandwidth = self._common.get("bandwidth", "auto")
         self._analog.on = False
         self._state = self._analog.advance(0.0)  # open-circuit potential
         self._analog.on = True

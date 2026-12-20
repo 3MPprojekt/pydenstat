@@ -1,6 +1,12 @@
-# pydenstat — Specification v0.7
+# pydenstat — Specification v0.8
 
 ## Changelog
+
+**v0.8** (2026-12-20)
+- `INFO.cal.due`: date until which the calibration may be used (§4.4).
+- `INFO.temps` is a list of named sensors with limits instead of their number (§4.4).
+- `STATUS.control`: mode, setpoint, range and bandwidth that the cell sees, or will see when
+  it is switched on (§4.3).
 
 **v0.7** (2026-12-20)
 - Discovery: matching and behaviour for busy or foreign ports (§3, §6.1).
@@ -207,10 +213,10 @@ Device → host:
 | 0x81 | `ACK` | map (may be empty) |
 | 0x82 | `NACK` | `{"code": int, "msg": str}` (§4.7) |
 | 0x83 | `INFO` | §4.4 |
-| 0x84 | `STATUS` | `{"state": "idle"\|"loaded"\|"running"\|"error", "cell_on": bool, "method_id": int\|null, "t": float}` |
+| 0x84 | `STATUS` | `{"state": "idle"\|"loaded"\|"running"\|"error", "cell_on": bool, "method_id": int\|null, "t": float, "control": {...}}` |
 | 0x85 | `READING` | `{"E": float, "I": float, "E_ce": float, "current_range": int, "flags": int}` |
 | 0x86 | `IO_STATE` | `{"dout": [bool×4], "din": [bool×4], "aout": float, "trig_in": bool}` |
-| 0x87 | `TEMPS` | `{"t": [float×4]}` |
+| 0x87 | `TEMPS` | `{"t": [float]}`, one per entry of `INFO.temps`, in °C |
 | 0x90 | `DATA` | packed block, §4.6 |
 | 0x91 | `EIS_POINT` | §4.6.2 |
 | 0x92 | `EVENT` | `{"t": float, "kind": str, ...}` (§4.8) |
@@ -224,6 +230,14 @@ Since the device's own counter can coincide with a request `seq`, a frame is a r
 if its type is in `0x81–0x8F` **and** its `seq` matches.
 
 `STATUS.t` is the time since run start, 0 if no run is active.
+
+`STATUS.control` is what the control loop applies while the cell is on, and will apply when it
+is switched on with `CELL`. It has the fields of `MANUAL_SET` (`mode`, `value`,
+`current_range`, `bandwidth`). `value` is the requested setpoint, not rounded to the DAC
+resolution. During a run it follows the method; afterwards it keeps the last values. An `ocp`
+segment does not change it. At power-up it is `{"mode": "pot", "value": 0.0,
+"current_range": "auto", "bandwidth": "auto"}`. A host should compare it with what it
+requested before it switches the cell on.
 
 Received messages of an unknown type are dropped with a warning. Received vendor types
 (`0xE0–0xFF`) are ignored (debug log); the encoder must refuse to build them.
@@ -242,7 +256,7 @@ Auxiliary I/O:
 {
   "model": "DenStat", "hw_rev": "A", "variant": "HR", "serial": "DS-000123",
   "fw_version": "0.1.0", "protocol_version": 1,
-  "cal": {"valid": true, "date": "2027-01-15", "temp_c": 23.4},
+  "cal": {"valid": true, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4},
   "potential_range": [-5.0, 5.0],
   "compliance_v": 12.0,
   "current_ranges": [0.0125, 0.00125, 0.000125, 0.0000125],
@@ -266,9 +280,24 @@ Auxiliary I/O:
   "eis": {"f_min": 0.01, "f_max": 100000.0, "amp_max": 0.033},
   "max_sample_rate": 10000.0,
   "io": {"dout": 4, "din": 4, "aout": [0.0, 5.0], "trigger": true, "rs485": true, "i2c_ext": true, "mux_channels": 0},
-  "temps": 4
+  "temps": [
+    {"name": "analog", "limit_c": 60.0},
+    {"name": "output stage", "limit_c": 85.0},
+    {"name": "mcu", "limit_c": 85.0},
+    {"name": "power supply", "limit_c": 85.0}
+  ]
 }
 ```
+`cal.date` is the day on which the calibration was done. `cal.due` is the last day on which it
+may be used; from the next day on it is overdue. It is null if there is no such date. Both are
+ISO 8601 dates. The device does not compare `due` with the present date, as it has no clock:
+the host warns. `cal.valid` is unaffected by it.
+
+`temps` lists the temperature sensors in the order of `TEMPS.t`. Names are chosen by the
+firmware and are for display, except `"analog"`: that is the sensor at the analog front end,
+which matters for drift. At most one sensor has this name. `limit_c` is the highest permitted
+temperature in °C; the host warns above it. **[TBD-HW: the other names and all limits]**
+
 `mux_channels` is 0 when no multiplexer is attached.
 
 `sequence.max_method_bytes` limits the MessagePack-encoded `METHOD_LOAD` payload of any

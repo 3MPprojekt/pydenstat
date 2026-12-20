@@ -77,6 +77,7 @@ class AnalogFrontEnd:
         self.setpoint = 0.0
         self.fixed_range: int | None = None  # None = auto
         self.auto_range_min: int | None = None
+        self.bandwidth: int | str = "auto"  # reported only, has no effect
         self.active_range = 0
 
     def advance(self, dt: float) -> State:

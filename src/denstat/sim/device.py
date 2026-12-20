@@ -277,11 +277,18 @@ class SimDevice:
     def _on_get_status(self, _: dict[str, Any]) -> _Reply:
         run = self._run
         loaded = self._method is not None
+        analog = self._analog
         return MsgType.STATUS, {
             "state": "running" if run is not None else "loaded" if loaded else "idle",
             "cell_on": self._analog.on,
             "method_id": self._method_id if loaded else None,
             "t": run.t if run is not None else 0.0,
+            "control": {
+                "mode": analog.mode,
+                "value": analog.setpoint,
+                "current_range": "auto" if analog.fixed_range is None else analog.fixed_range,
+                "bandwidth": analog.bandwidth,
+            },
         }
 
     def _on_method_load(self, payload: dict[str, Any]) -> _Reply:
@@ -360,7 +367,7 @@ class SimDevice:
             raise _Nack(ErrorCode.BAD_PARAM, "mode")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
             raise _Nack(ErrorCode.BAD_PARAM, "value")
-        bandwidth = payload.get("bandwidth")
+        bandwidth: Any = payload.get("bandwidth")
         if bandwidth != "auto":
             _check_index("bandwidth", bandwidth, self._info["bandwidth_settings"])
         current_range = payload.get("current_range")
@@ -376,6 +383,7 @@ class SimDevice:
         self._advance()
         self._analog.mode, self._analog.setpoint = mode, float(value)
         self._analog.fixed_range, self._analog.auto_range_min = fixed_range, None
+        self._analog.bandwidth = bandwidth
         return MsgType.ACK, {}
 
     def _on_read(self, payload: dict[str, Any]) -> _Reply:
@@ -395,7 +403,7 @@ class SimDevice:
         }
 
     def _on_get_temps(self, _: dict[str, Any]) -> _Reply:
-        temps = self._temp_rng.normal(25.0, 0.05, self._info["temps"])
+        temps = self._temp_rng.normal(25.0, 0.05, len(self._info["temps"]))
         return MsgType.TEMPS, {"t": temps.tolist()}
 
     def _on_io_set(self, payload: dict[str, Any]) -> _Reply:
@@ -457,7 +465,7 @@ class SimDevice:
             "serial": "SIM-0001",
             "fw_version": "0.1.0",
             "protocol_version": PROTOCOL_VERSION,
-            "cal": {"valid": True, "date": "2027-01-15", "temp_c": 23.4},
+            "cal": {"valid": True, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4},
             "potential_range": [-5.0, 5.0],
             "compliance_v": 12.0,
             "current_ranges": CURRENT_RANGES[self._config.variant],
@@ -485,7 +493,12 @@ class SimDevice:
                 "i2c_ext": True,
                 "mux_channels": self._config.mux_channels,
             },
-            "temps": 4,
+            "temps": [
+                {"name": "analog", "limit_c": 60.0},
+                {"name": "output stage", "limit_c": 85.0},
+                {"name": "mcu", "limit_c": 85.0},
+                {"name": "power supply", "limit_c": 85.0},
+            ],
         }
 
 

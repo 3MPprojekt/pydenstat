@@ -184,7 +184,8 @@ class SimDevice:
             config.noise_abs,
             config.seed,
         )
-        self._last_update = self._last_frame = clock()
+        self._last_update = self._last_frame = self._last_link_check = clock()
+        self._resumed = -math.inf
         self._method: Callable[..., SimRun] | None = None
         self._method_id = 0
         self._method_mux: int | None = None
@@ -236,6 +237,19 @@ class SimDevice:
 
     def _link_alive(self) -> bool:
         return self._clock() - self._last_frame <= self._config.heartbeat_s
+
+    def _run_link_alive(self) -> bool:
+        """Check the heartbeat for a run, which asks often while it runs.
+
+        The simulator shares the process with the host. If the run itself was not
+        scheduled for a while, the host may not have been either, so its silence is
+        counted only from the moment the run went on.
+        """
+        now = self._clock()
+        if now - self._last_link_check > self._config.heartbeat_s / 2:
+            self._resumed = now
+        self._last_link_check = now
+        return now - max(self._last_frame, self._resumed) <= self._config.heartbeat_s
 
     def _check_heartbeat(self) -> None:
         """Open a manually connected cell if the host was silent for too long.
@@ -330,7 +344,7 @@ class SimDevice:
             io=self.io,
             send=self._send_unsolicited,
             on_end=self._on_run_end,
-            link_alive=self._link_alive,
+            link_alive=self._run_link_alive,
             backlog=self._backlog,
             speed=self._config.speed,
             max_sample_rate=self._parsed_info.max_sample_rate,

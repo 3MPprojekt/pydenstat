@@ -407,6 +407,25 @@ def test_simulator_waits_for_a_slow_host() -> None:
     assert len(sent) > 40  # 10000 points in blocks of at most 256
 
 
+def test_a_stalled_process_does_not_count_as_a_silent_host() -> None:
+    now = [0.0]
+    sent: list[bytes] = []
+    sim = SimDevice(quiet(), sent.append, clock=lambda: now[0], backlog=lambda: 10**6)
+    with denstat.connect(simulate=True) as dev:
+        payload = Sequence([hold(0, 100)]).to_payload(dev.info)
+    sim.receive(encode_message(MsgType.METHOD_LOAD, 1, payload))
+    sim.receive(encode_message(MsgType.RUN, 2, {"method_id": 1}))
+    time.sleep(0.05)  # the run waits for the host, checking the link
+    now[0] += 10.0  # host and simulator were both frozen
+    time.sleep(0.05)
+    assert sim._run is not None
+    for _ in range(4):  # now the host really is silent
+        now[0] += 1.0
+        time.sleep(0.05)
+    assert wait_for(lambda: sim._run is None)
+    assert b"disconnected" in sent[-1]
+
+
 def test_unplugging_during_a_run_keeps_the_data() -> None:
     transport = SimTransport(quiet(speed=1))
     dev = Device(transport)

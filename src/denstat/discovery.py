@@ -9,11 +9,21 @@ from denstat.errors import DenstatError
 
 _log = logging.getLogger("denstat")
 
-# [TBD-HW] Placeholders. This is the generic id of STM32 virtual serial ports, so other
-# products may have it too; a device only counts as DenStat if it answers GET_INFO.
-USB_VID = 0x0483
-USB_PID = 0x5740
-USB_PRODUCT = "DenStat"
+# Shared VID/PID pair for CDC-ACM devices (pid.codes / V-USB), so other products may have
+# it too; a device only counts as DenStat if it answers GET_INFO (SPEC §3).
+USB_VID = 0x16C0
+USB_PID = 0x05E1
+# Product strings start with this, e.g. "DenStat V1". The bootloader reports
+# "DenStat V1 Loader" and does not speak this protocol, so it is skipped.
+USB_PRODUCT_PREFIX = "DenStat"
+USB_LOADER_SUFFIX = " Loader"
+
+
+def _product_matches(product: str | None) -> bool:
+    # Windows does not report the product string.
+    if product is None:
+        return True
+    return product.startswith(USB_PRODUCT_PREFIX) and not product.endswith(USB_LOADER_SUFFIX)
 
 
 @dataclass(frozen=True)
@@ -40,9 +50,7 @@ def find_ports() -> list[str]:
     return sorted(
         port.device
         for port in list_ports.comports()
-        if (port.vid, port.pid) == (USB_VID, USB_PID)
-        # Windows does not report the product string.
-        and (port.product is None or port.product == USB_PRODUCT)
+        if (port.vid, port.pid) == (USB_VID, USB_PID) and _product_matches(port.product)
     )
 
 

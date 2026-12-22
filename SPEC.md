@@ -2,6 +2,10 @@
 
 ## Changelog
 
+**v0.8.1** (2026-12-22)
+- Discovery: USB VID/PID 0x16C0/0x05E1 and product string prefix `DenStat` defined; the
+  bootloader's port (`… Loader`) is skipped (§3).
+
 **v0.8** (2026-12-20)
 - `INFO.cal.due`: date until which the calibration may be used (§4.4).
 - `INFO.temps` is a list of named sensors with limits instead of their number (§4.4).
@@ -141,9 +145,11 @@ Range index 0 is always the largest current.
 ## 3. Transport
 
 - USB Full-Speed CDC-ACM (virtual serial port). Baud rate is ignored by the device.
-- Discovery: match USB VID/PID **[TBD-HW: placeholder VID 0x0483 / PID 0x5740]**
-  and the USB product string `DenStat`. Allow explicit `port=` override. Windows does not
-  report the product string; ports without one are candidates too. A candidate counts as a
+- Discovery: match USB VID 0x16C0 / PID 0x05E1 and a USB product string that starts with
+  `DenStat` (v1 hardware: `DenStat V1`). This VID/PID pair is shared by many CDC-ACM devices.
+  A product string ending in ` Loader` is the bootloader, which does not speak this protocol;
+  such ports are skipped. Allow explicit `port=` override. Windows does not report the
+  product string; ports without one are candidates too. A candidate counts as a
   DenStat only if it answers `GET_INFO`.
 - One host connection at a time; the driver opens the port exclusively.
 
@@ -877,7 +883,6 @@ pydenstat/
   (`INFO.sequence.max_method_bytes`)
 
 **[TBD-HW]**
-- USB VID/PID and product string
 - Real EIS frequency limits per range; max sample rate; max scan rate
 - Compliance voltage after final LDO setting
 - Whether OCP measurement opens the cell relay or holds CE at high impedance

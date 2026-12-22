@@ -317,11 +317,13 @@ def ports(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     def comports() -> list[Any]:
         other = [
             SimpleNamespace(device="COM1", vid=None, pid=None, product=None),
-            SimpleNamespace(device="COM2", vid=0x0483, pid=0x5740, product="Other product"),
+            SimpleNamespace(device="COM2", vid=0x16C0, pid=0x05E1, product="Other product"),
+            SimpleNamespace(device="COM3", vid=0x16C0, pid=0x05E1, product="DenStat V1 Loader"),
+            SimpleNamespace(device="COM9", vid=0x0483, pid=0x5740, product="DenStat V1"),
         ]
-        products = ("DenStat", None)
+        products = ("DenStat V1", None)
         return other + [
-            SimpleNamespace(device=name, vid=0x0483, pid=0x5740, product=products[i % 2])
+            SimpleNamespace(device=name, vid=0x16C0, pid=0x05E1, product=products[i % 2])
             for i, name in enumerate(ports)
         ]
 

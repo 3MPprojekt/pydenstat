@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Discovery matches the DenStat V1 USB identity: VID 0x16C0, PID 0x05E1, product string
+  starting with `DenStat`; the bootloader's port is skipped (SPEC v0.8.1).
+
 ## 0.1.0 (2026-12-20)
 
 First version. Tested with the built-in simulator only, not with real hardware.

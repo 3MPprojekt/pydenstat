@@ -239,7 +239,15 @@ the simulator are made with `denstat.sim.make_firmware()`.
 
 They use the simulator unless the environment variable `DENSTAT_PORT` names a port.
 
+## Citing
+
+If you use pydenstat in published work, please cite it; GitLab shows the reference from
+[CITATION.cff](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CITATION.cff).
+
 ## Development
+
+See [CONTRIBUTING.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CONTRIBUTING.md) for how to report problems and
+submit changes.
 
 ```sh
 python -m venv .venv

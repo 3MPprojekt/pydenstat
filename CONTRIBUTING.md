@@ -37,9 +37,9 @@ pytest
 ```
 
 All three must pass; the pipeline runs them on Python 3.10 to 3.14, and on Windows for the
-default branch. The tests
-use the built-in simulator and need no device. Tests marked `hardware` run only with a real
-DenStat with nothing but a dummy cell connected, when `DENSTAT_PORT` is set.
+default branch. The tests use the built-in simulator and need no device. Tests marked
+`hardware` run only with a real DenStat with nothing but a dummy cell connected, when
+`DENSTAT_PORT` is set.
 
 - Add tests for what you change; coverage must stay above 85 %.
 - Public functions and classes have docstrings in the NumPy style.

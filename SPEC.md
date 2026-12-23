@@ -36,14 +36,13 @@
 - DPV, SWV: `E_pulse` and `amplitude` are positive and follow the scan direction. CCD gets
   `t_interval`. PAD averages the last 20 % of each sampled step (§5.2).
 - EIS: frequency grid, number of cycles and result columns defined (§5.3, §6.4).
-- Simulator: what `extra_techniques` do when run (§7). New modules `eis.py`, `sim/eis.py`,
-  `sim/base.py` (§8).
+- Simulator: what `extra_techniques` do when run (§7).
 
 **v0.5** (2026-12-20)
 - CV records no turning point twice; `cycle` column derived for CV, CA and CP (§5.2).
 - Recipe helpers, file format of saved recipes and version rule (§6.3).
 - `RedoxCouple`: SI units made explicit, default `c` is now 1 mol/m³ (= 1 mM) instead of
-  1e-3; initial state defined (§7). Model assigned to Milestone 4 (§9).
+  1e-3; initial state defined (§7).
 
 **v0.4** (2026-12-20)
 - Safety: heartbeat and USB-loss rules now apply whenever the cell is on, not only during
@@ -51,11 +50,10 @@
 - `SEQUENCE` details defined: sampling times, staircase levels, `from: null`, numbering of
   segments and loops, `set_range` nulls, default `avg` (§5.1).
 - Results: `data_gap` fields, `message`, partial result after a lost connection (§6.4).
-- Simulator: time resolution of stop conditions (§7). Module `run.py` added (§8).
+- Simulator: time resolution of stop conditions (§7).
 
-**v0.3.1** (2026-12-20) — clarifications from Milestone 2
+**v0.3.1** (2026-12-20)
 - `STATUS.t` defined (§4.3); simulator behaviour for single readings defined (§7).
-- `MANUAL_SET` and `GET_TEMPS` assigned to Milestone 2 (§9).
 
 **v0.3** (2026-12-20)
 - Protocol: frame size limit, empty payloads, COBS edge case and handling of unknown,
@@ -70,9 +68,9 @@
 - Recipes: `compile()` returns a `Sequence`, new `to_payload()`; CV, NPV, CCD and EIS
   details (§5.2, §5.3, §6.3).
 - Exceptions renamed `DenstatConnectionError` / `DenstatTimeoutError`, short names kept
-  as aliases (§6.5). CI covers Python 3.10–3.14 (§8).
+  as aliases (§6.5).
 
-**v0.2** — initial draft in this repository.
+**v0.2** — first published version.
 
 ---
 
@@ -98,7 +96,7 @@ device firmware.
 - A simulator that speaks the same protocol (`simulate=True`)
 - Data export (CSV + JSON metadata)
 
-**Out of scope (closed, not in this repo — do not implement)**
+**Out of scope (closed, not in this repo)**
 - Creating or signing a calibration, firmware update / bootloader, factory commands
 - GUI, EIS fitting, peak analysis, reports
 - Message type range `0xE0–0xFF` is reserved for vendor commands; the driver must
@@ -911,60 +909,7 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
 
 ---
 
-## 8. Project layout & tooling
-```
-pydenstat/
-  pyproject.toml          # hatchling, MIT, name="pydenstat"
-  src/denstat/
-    __init__.py           # public API re-exports, __version__
-    transport.py          # serial port + fake transport interface
-    framing.py            # COBS, CRC16, header pack/unpack
-    protocol.py           # message types, msgpack encode/decode, DATA block parser
-    device.py             # Device, IO
-    run.py                # RunHandle
-    methods.py            # Method base, generic Method, validation, schema checker
-    sequence.py           # SEQUENCE builder (segments, loops, sample, stop)
-    recipes/              # one module per recipe + registry (__init__.py)
-    eis.py                # EIS method
-    io.py                 # IO, IOState
-    results.py            # Chunk, Result, save/load
-    info.py               # DeviceInfo, Status, Reading dataclasses
-    errors.py
-    discovery.py          # list_devices
-    sim/                  # simulator: device.py, base.py, engine.py, eis.py, io.py,
-                          # analog.py, models.py, redox.py
-  tests/                  # pytest
-  examples/               # cv.py, eis.py, ca_steps.py, io_trigger.py, mux_loop.py,
-                          # custom_sequence.py, custom_recipe.py
-  README.md               # user documentation
-  CHANGELOG.md
-  LICENSE                 # MIT
-```
-- `ruff` (lint + format), `mypy --strict` on `src/`, `pytest` with coverage ≥ 85 %.
-- Type hints everywhere; docstrings (NumPy style) on all public API.
-- Hardware tests marked `@pytest.mark.hardware`, skipped unless `DENSTAT_PORT` is set.
-- CI: GitLab CI/CD. Python 3.10–3.14 on Linux; oldest and newest on Windows and, where
-  runners are available, macOS. Version tags offer a manual upload to PyPI.
-
----
-
-## 9. Milestones
-1. Framing + protocol codec with golden-vector tests (COBS, CRC, DATA block).
-2. Simulator skeleton: `GET_INFO` (with technique schemas), `STATUS`, `PING`, `CELL`,
-   `MANUAL_SET`, `READ`, `GET_TEMPS`; `connect()` and `Device` with manual control.
-3. `SEQUENCE` engine in the simulator (hold, ramp, ocp, loops, interval/per-step
-   sampling, stop conditions) + run heartbeat (driver and simulator) + sequence
-   builder + schema validator; `Result.save/load`.
-4. Recipe registry; OCP, CA, CP, LSV, CV recipes end-to-end; `RedoxCouple` cell model.
-5. `pulse_train`, `square_train` → DPV, SWV, NPV; CCD, PAD; native `EIS` end-to-end;
-   generic `Method` path tested with a simulated extra technique.
-6. IO segments, trigger, mux; Ctrl+C/abort safety; thread safety.
-7. Docs, examples, PyPI release 0.1.0.
-8. Calibration backup and restore (§4.10) in driver and simulator.
-
----
-
-## 10. Open items
+## 8. Open items
 
 **Future extensions**
 - `METHOD_LOAD` fragmentation using header `flags` bit0, to lift the single-frame limit

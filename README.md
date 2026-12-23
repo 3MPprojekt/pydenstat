@@ -9,6 +9,7 @@ Open-source (MIT) Python driver for the **DenStat** isolated potentiostat/galvan
 - Your own waveforms from segments, loops and stop conditions
 - Live data as NumPy arrays, results saved as CSV and JSON
 - Digital and analog I/O, trigger and multiplexer
+- Backup and restore of the calibration signed by the factory
 - A simulator with several cell models, so you can try everything without a device
 
 ## Installation

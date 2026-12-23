@@ -25,7 +25,7 @@ variables:
 default:
   image: python:3.12-slim
   interruptible: true
-  tags: [linux-amd64] # the project's own runner; Windows and macOS jobs set their own tags
+  tags: [saas-linux-small-amd64] # GitLab's runners, one job per machine; Windows and macOS jobs set their own
 
 .pip-cache:
   cache:

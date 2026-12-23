@@ -3,7 +3,7 @@
 import hashlib
 import struct
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from denstat.errors import ParameterError
 
@@ -127,7 +127,7 @@ class FirmwareHeader:
         if (header_version, header_size) != (1, HEADER_SIZE):
             raise ParameterError(f"unknown firmware header version {header_version}")
         try:
-            built = datetime.fromtimestamp(build_time, UTC)
+            built = datetime.fromtimestamp(build_time, timezone.utc)
         except (OverflowError, OSError, ValueError) as exc:
             raise ParameterError(f"not a firmware image: build time {build_time}") from exc
         return cls(

@@ -2,7 +2,7 @@
 
 import hashlib
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -38,7 +38,7 @@ def test_image_header() -> None:
     assert (header.model, header.hw_rev_mask, header.variant_mask) == (1, 1, 2)
     assert (header.min_cal_format, header.max_cal_format, header.payload_size) == (1, 1, 3)
     assert header.payload_sha256 == hashlib.sha256(b"abc").digest()
-    assert header.build_time == datetime(2027, 1, 1, tzinfo=UTC)
+    assert header.build_time == datetime(2027, 1, 1, tzinfo=timezone.utc)
     assert header.key_id == 0x52 and len(header.signature) == 64
     assert image.payload == b"abc" and len(header.raw) == HEADER_SIZE
     assert header.raw[144:] == bytes(HEADER_SIZE - 144)

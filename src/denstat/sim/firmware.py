@@ -1,7 +1,7 @@
 """Firmware images signed with the simulator's test key (SPEC §4.11, §7)."""
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from denstat.firmware import HEADER_SIZE, MAGIC, SIGN_PREFIX, SIGNED_LAYOUT
 from denstat.sim import ed25519
@@ -73,7 +73,7 @@ def make_firmware(
         max_cal_format,
         len(payload),
         hashlib.sha256(payload).digest(),
-        int(datetime(2027, 1, 1, tzinfo=UTC).timestamp()),
+        int(datetime(2027, 1, 1, tzinfo=timezone.utc).timestamp()),
         key_id,
     )
     header = signed + ed25519.sign(key, SIGN_PREFIX + signed)

@@ -17,6 +17,7 @@ from denstat.errors import (
     DenstatError,
     DenstatTimeoutError,
     DeviceError,
+    InLoaderError,
     ParameterError,
     ProtocolError,
 )
@@ -57,6 +58,8 @@ class _Pending:
         self.result: Message | DenstatError | None = None
 
     def resolve(self, result: Message | DenstatError) -> None:
+        if self.done.is_set():
+            return  # e.g. the connection was lost after the reply had arrived
         self.result = result
         self.done.set()
 
@@ -97,6 +100,7 @@ class Device:
         self._state_lock = threading.Lock()  # guards _pending, _error and _run
         self._closed = False
         self._resync = False  # whether a frame may have been sent incompletely
+        self._restarting = False  # the device was asked to restart in its bootloader
         self._stop = threading.Event()
         self._decoder = FrameDecoder()
         self._columns = STANDARD_COLUMNS
@@ -330,6 +334,28 @@ class Device:
                 self.info, cal=cal, raw={**self.info.raw, "cal": reply.get("cal")}
             )
         return cal
+
+    # --- Firmware update -------------------------------------------------------------
+
+    def enter_loader(self) -> None:
+        """Restart the device in its bootloader, to install firmware (SPEC §4.11).
+
+        The connection ends; the bootloader appears as another port within a few seconds.
+        Connect to it with `connect_loader`.
+
+        Raises
+        ------
+        BusyError
+            If a method is running or the cell is on.
+        """
+        with self._lock:
+            self._restarting = True
+            try:
+                self._request(MsgType.ENTER_LOADER, MsgType.ACK)
+            except BaseException:
+                self._restarting = False
+                raise
+            self._shutdown()  # the device resets; there is no cell to switch off
 
     # --- Runs -----------------------------------------------------------------------
 
@@ -567,6 +593,8 @@ class Device:
             if code == ErrorCode.BUSY:
                 raise BusyError(msg or "a method is running")
             raise DeviceError(code if isinstance(code, int) else 0, msg)
+        if reply.type == MsgType.LDR_INFO and msg_type == MsgType.GET_INFO:
+            raise InLoaderError(reply.payload)
         if reply.type != reply_type:
             raise ProtocolError(f"{msg_type.name} was answered with {reply.type.name}")
         return reply.payload
@@ -578,7 +606,7 @@ class Device:
             try:
                 data = self._transport.read()
             except DenstatConnectionError as exc:
-                if not self._stop.is_set():
+                if not self._stop.is_set() and not self._restarting:
                     _log.warning("connection lost: %s", exc)
                 self._fail(exc)
                 return

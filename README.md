@@ -10,6 +10,7 @@ Open-source (MIT) Python driver for the **DenStat** isolated potentiostat/galvan
 - Live data as NumPy arrays, results saved as CSV and JSON
 - Digital and analog I/O, trigger and multiplexer
 - Backup and restore of the calibration signed by the factory
+- Firmware update with signed images, recoverable if it is interrupted
 - A simulator with several cell models, so you can try everything without a device
 
 ## Installation
@@ -191,6 +192,38 @@ with denstat.connect(simulate=True) as dev:
 The cell must be off. A refused calibration raises `DeviceError`, whose `code` says why, e.g.
 `ErrorCode.WRONG_DEVICE`. The simulator accepts calibrations made with
 `denstat.sim.make_calibration()`.
+
+## Firmware update
+
+Firmware images (`.dsfw`) are signed. The device restarts in its bootloader, which checks the
+signature, that the image is made for this device and that it is not older than the security
+level of the installed firmware, before it erases anything.
+
+```python
+import denstat
+from denstat.sim import SimConfig, SimUnit, make_firmware
+
+cfg = SimConfig(unit=SimUnit())  # the simulated device that is updated
+image = denstat.FirmwareImage.from_bytes(make_firmware("0.2.0"))  # or a .dsfw file
+
+with denstat.connect(simulate=cfg) as dev:
+    if "fw_update" in dev.info.features:
+        dev.enter_loader()  # ends the connection
+
+with denstat.connect_loader(simulate=cfg) as loader:
+    if problem := loader.check(image):
+        raise SystemExit(problem)
+    print(loader.install(image, lambda done, total: print(f"{done}/{total}")))
+    loader.boot()
+
+with denstat.connect(simulate=cfg) as dev:
+    print(dev.info.fw_version)
+```
+
+If the update is interrupted, the device stays in its bootloader: `connect()` raises
+`InLoaderError`, and installing the image again starts it. A real bootloader shows up as a new
+port a few seconds after `enter_loader()`; retry `connect_loader()` until it is found. Images for
+the simulator are made with `denstat.sim.make_firmware()`.
 
 ## Examples
 

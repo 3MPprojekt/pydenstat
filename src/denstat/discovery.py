@@ -14,16 +14,16 @@ _log = logging.getLogger("denstat")
 USB_VID = 0x16C0
 USB_PID = 0x05E1
 # Product strings start with this, e.g. "DenStat V1". The bootloader reports
-# "DenStat V1 Loader" and does not speak this protocol, so it is skipped.
+# "DenStat V1 Loader"; it is skipped when looking for devices (SPEC §3, §4.11).
 USB_PRODUCT_PREFIX = "DenStat"
 USB_LOADER_SUFFIX = " Loader"
 
 
-def _product_matches(product: str | None) -> bool:
+def _product_matches(product: str | None, loaders: bool) -> bool:
     # Windows does not report the product string.
     if product is None:
         return True
-    return product.startswith(USB_PRODUCT_PREFIX) and not product.endswith(USB_LOADER_SUFFIX)
+    return product.startswith(USB_PRODUCT_PREFIX) and product.endswith(USB_LOADER_SUFFIX) is loaders
 
 
 @dataclass(frozen=True)
@@ -45,12 +45,19 @@ class DeviceDescriptor:
     variant: str
 
 
-def find_ports() -> list[str]:
-    """Return the serial ports whose USB identity matches, without opening them."""
+def find_ports(*, loaders: bool = False) -> list[str]:
+    """Return the serial ports whose USB identity matches, without opening them.
+
+    Parameters
+    ----------
+    loaders : bool, optional
+        Find bootloaders instead of devices. Ports without a product string, as on
+        Windows, are found either way.
+    """
     return sorted(
         port.device
         for port in list_ports.comports()
-        if (port.vid, port.pid) == (USB_VID, USB_PID) and _product_matches(port.product)
+        if (port.vid, port.pid) == (USB_VID, USB_PID) and _product_matches(port.product, loaders)
     )
 
 

@@ -12,12 +12,15 @@ from denstat.errors import (
     DenstatError,
     DenstatTimeoutError,
     DeviceError,
+    InLoaderError,
     ParameterError,
     ProtocolError,
     TimeoutError,
 )
+from denstat.firmware import FirmwareImage
 from denstat.info import Calibration, Control, DeviceInfo, Reading, Status, TempSensor
 from denstat.io import IO, IOState
+from denstat.loader import Loader, LoaderInfo, connect_loader
 from denstat.methods import Method
 from denstat.protocol import ErrorCode, PointFlag
 from denstat.recipes import (
@@ -70,7 +73,11 @@ __all__ = [
     "DeviceInfo",
     "ErrorCode",
     "Event",
+    "FirmwareImage",
     "IOState",
+    "InLoaderError",
+    "Loader",
+    "LoaderInfo",
     "Method",
     "ParameterError",
     "PointFlag",
@@ -86,6 +93,7 @@ __all__ = [
     "TimeoutError",
     "__version__",
     "connect",
+    "connect_loader",
     "list_devices",
     "recipes",
     "register_recipe",

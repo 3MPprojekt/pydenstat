@@ -1,6 +1,15 @@
-# pydenstat — Specification v0.9
+# pydenstat — Specification v0.10
 
 ## Changelog
+
+**v0.10** (2026-12-23)
+- Firmware update: `ENTER_LOADER`, the bootloader with `LDR_BEGIN`, `_CHUNK`, `_END`, `_BOOT`
+  and `LDR_INFO`, the signed image format and anti-rollback (§4.11). `INFO.features`
+  `"fw_update"`; `NACK` `DOWNGRADE` in use.
+- A device in its bootloader answers `GET_INFO` with `LDR_INFO`; `connect()` raises
+  `InLoaderError` (§3, §6.5).
+- Simulator: `SimUnit`, the device that outlives connections, and a simulated bootloader;
+  `denstat.sim.make_firmware` (§7).
 
 **v0.9** (2026-12-23)
 - Backup and restore of the signed calibration: `CAL_READ`, `CAL_WRITE_BEGIN`, `_CHUNK`, `_END`,
@@ -93,11 +102,13 @@ device firmware.
 - Read-only device info, calibration status and temperatures
 - Backup and restore of the calibration signed by the factory (§4.10); the device checks
   the signature
+- Firmware update with signed images (§4.11); the bootloader checks the signature, the
+  hardware and the anti-rollback counter
 - A simulator that speaks the same protocol (`simulate=True`)
 - Data export (CSV + JSON metadata)
 
 **Out of scope (closed, not in this repo)**
-- Creating or signing a calibration, firmware update / bootloader, factory commands
+- Creating or signing a calibration or a firmware image, factory commands
 - GUI, EIS fitting, peak analysis, reports
 - Message type range `0xE0–0xFF` is reserved for vendor commands; the driver must
   never send them and must ignore them if received.
@@ -155,10 +166,10 @@ Range index 0 is always the largest current.
 - USB Full-Speed CDC-ACM (virtual serial port). Baud rate is ignored by the device.
 - Discovery: match USB VID 0x16C0 / PID 0x05E1 and a USB product string that starts with
   `DenStat` (v1 hardware: `DenStat V1`). This VID/PID pair is shared by many CDC-ACM devices.
-  A product string ending in ` Loader` is the bootloader, which does not speak this protocol;
-  such ports are skipped. Allow explicit `port=` override. Windows does not report the
-  product string; ports without one are candidates too. A candidate counts as a
-  DenStat only if it answers `GET_INFO`.
+  A product string ending in ` Loader` is the bootloader (§4.11), which `connect()` skips and
+  `connect_loader()` looks for. Allow explicit `port=` override. Windows does not report the
+  product string; ports without one are candidates for both. A candidate counts as a
+  DenStat only if it answers `GET_INFO`: with `INFO` a device, with `LDR_INFO` a bootloader.
 - One host connection at a time; the driver opens the port exclusively.
 
 ---
@@ -223,6 +234,7 @@ Host → device:
 | 0x42 | `CAL_WRITE_BEGIN` | `{"size": int, "sha256": bin(32)}` | `ACK` / `NACK` |
 | 0x43 | `CAL_WRITE_CHUNK` | `{"offset": int, "data": bin}` | `ACK` / `NACK` |
 | 0x44 | `CAL_WRITE_END` | — | `ACK {"cal": <as INFO.cal>}` / `NACK` |
+| 0x50 | `ENTER_LOADER` | — | `ACK`, then the device restarts in its bootloader (§4.11) |
 
 Device → host:
 
@@ -236,6 +248,7 @@ Device → host:
 | 0x86 | `IO_STATE` | `{"dout": [bool×4], "din": [bool×4], "aout": float, "trig_in": bool}` |
 | 0x87 | `TEMPS` | `{"t": [float]}`, one per entry of `INFO.temps`, in °C |
 | 0x88 | `CAL_DATA` | `{"total": int, "offset": int, "data": bin, "sha256": bin(32)}` (§4.10) |
+| 0x89 | `LDR_INFO` | bootloader only, §4.11 |
 | 0x90 | `DATA` | packed block, §4.6 |
 | 0x91 | `EIS_POINT` | §4.6.2 |
 | 0x92 | `EVENT` | `{"t": float, "kind": str, ...}` (§4.8) |
@@ -275,7 +288,7 @@ Auxiliary I/O:
 {
   "model": "DenStat", "hw_rev": "A", "variant": "HR", "serial": "DS-000123",
   "fw_version": "0.1.0", "protocol_version": 1,
-  "features": ["cal_backup"],
+  "features": ["cal_backup", "fw_update"],
   "cal": {"valid": true, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4,
           "sha256": "e83595a144312ede3c9fba04a077c8517fc2e7e028fb6cea9190457fcf4ee9e7"},
   "potential_range": [-5.0, 5.0],
@@ -319,7 +332,7 @@ string and not `bin`, because hosts store `INFO` as JSON. It is null without a c
 absent if the firmware cannot back it up. A host compares it with a stored backup.
 
 `features` (optional, absent = none) lists optional firmware functions: `"cal_backup"` for
-§4.10, `"fw_update"` reserved for the firmware update. Unknown names are ignored. A host
+§4.10, `"fw_update"` for §4.11. Unknown names are ignored. A host
 offers a function only if it is listed; older firmware answers its commands with
 `UNKNOWN_TYPE`.
 
@@ -429,7 +442,7 @@ malformed (`ProtocolError` in the codec) and handled the same way. `n_points = 0
 | 11 | `BAD_SIGNATURE` (invalid signature, or unknown or revoked key; msg says which) |
 | 12 | `WRONG_DEVICE` (a calibration for another serial, hw_rev or variant) |
 | 13 | `FLASH_ERROR` (erasing, writing or verifying flash failed) |
-| 14 | `DOWNGRADE` (reserved for the firmware update) |
+| 14 | `DOWNGRADE` (a firmware image with a lower security counter than the installed one) |
 | 15 | `BAD_STATE` (command out of order, e.g. a chunk without a begin or at the wrong offset) |
 | 16 | `CAL_WITHDRAWN` (the factory has withdrawn this calibration) |
 
@@ -515,6 +528,88 @@ at most 2048 bytes at consecutive offsets from 0, then `CAL_WRITE_END`.
 
 All four commands are answered with `BUSY` while a run is active or the cell is on.
 A firmware update never erases the calibration.
+
+### 4.11 Firmware update
+Firmware that supports this lists `"fw_update"` in `INFO.features`. The device has a bootloader
+that is never updated. It checks every image before it erases anything, and starts the firmware
+only if a complete, verified image is installed. An interrupted update therefore leaves the
+device in its bootloader, from where the update is simply repeated.
+
+**Image.** A file of a 512-byte header followed by the payload (at most 88 064 bytes in all on
+v1 hardware). Header, little-endian:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `magic` = `DSFW` |
+| 4 | 2 | `header_version` = 1 |
+| 6 | 2 | `header_size` = 512 |
+| 8 | 2 | `model` (1 = DenStat V1) |
+| 10 | 2 | `hw_rev_mask` (bit 0 = rev A, bit 1 = rev B, …) |
+| 12 | 2 | `variant_mask` (bit 0 = HR, bit 1 = LR, bit 2 = WR) |
+| 14 | 2 | reserved, 0 |
+| 16 | 8 | version: major, minor, patch, build (u16 each) |
+| 24 | 4 | `security_counter` |
+| 28 | 2 | `min_cal_format` |
+| 30 | 2 | `max_cal_format` |
+| 32 | 4 | `payload_size` |
+| 36 | 32 | `payload_sha256` |
+| 68 | 8 | `build_time` (Unix seconds) |
+| 76 | 4 | `key_id` |
+| 80 | 64 | `sig`: Ed25519 over `b"DENSTAT-FW-v1"` + bytes 0–79 |
+| 144 | 368 | zero |
+
+The version is written `"major.minor.patch"`; the build number is not part of it. The firmware
+key differs from the calibration key; the bootloader holds the public keys.
+
+**Entering the bootloader.** `ENTER_LOADER` (only while no run is active and the cell is off,
+otherwise `BUSY`) is answered with `ACK`; then the device restarts and its port disappears. The
+bootloader appears as a port with the product string `DenStat V1 Loader` within about 3 s.
+It also starts if the installed firmware is not valid or failed to start three times in a row.
+
+**Bootloader protocol.** The same framing (§4.1, §4.2) and `ACK` / `NACK` (§4.7). The bootloader
+has no heartbeat and never switches the cell on.
+
+| Type | Name | Payload | Reply |
+|---|---|---|---|
+| 0x01 | `GET_INFO` | — | `LDR_INFO` |
+| 0x03 | `PING` | — | `ACK` |
+| 0x60 | `LDR_BEGIN` | `{"header": bin(512)}` | `ACK` / `NACK` (timeout 5 s) |
+| 0x61 | `LDR_CHUNK` | `{"offset": int, "data": bin}` | `ACK` / `NACK` |
+| 0x62 | `LDR_END` | — | `ACK {"version": str}` / `NACK` (timeout 5 s) |
+| 0x63 | `LDR_BOOT` | — | `ACK`, then the firmware starts |
+
+```
+LDR_INFO = {"loader_version": str, "model": str, "hw_rev": str, "variant": str, "serial": str,
+            "app_valid": bool, "app_version": str|nil, "min_version": str|nil,
+            "pending": bool, "max_image_size": int, "chunk_size": int,
+            "reason": "no_app"|"invalid"|"boot_failed"|"requested"|"button"}
+```
+
+`app_version` is the installed firmware, also if it is not valid. `min_version` is the version
+that belongs to the stored security counter, for display. `pending` is true while a new
+firmware is installed but has not confirmed that it runs. `max_image_size` includes the header;
+`chunk_size` is the largest `LDR_CHUNK` data (2048 on v1 hardware). `reason` says why the
+bootloader runs; unknown reasons are shown as they are.
+
+- `LDR_BEGIN` checks, in this order and before anything is erased: the header (`BAD_PARAM`);
+  key known and signature valid (`BAD_SIGNATURE`); model, hardware revision and variant of
+  this device (`WRONG_DEVICE`); `security_counter` not below the stored one (`DOWNGRADE`;
+  the same counter is allowed, so that a version can be installed again); the format of the
+  stored calibration within `min_cal_format` … `max_cal_format` (`WRONG_DEVICE`); the size
+  (`OUT_OF_RANGE`). Then it erases the firmware, which is invalid from now on, and replies.
+- `LDR_CHUNK`s carry the payload at consecutive offsets from 0. A chunk without `LDR_BEGIN`
+  or at another offset gets `BAD_STATE`, one beyond `payload_size` `OUT_OF_RANGE`; both end the
+  install. The host starts again with `LDR_BEGIN`.
+- `LDR_END` checks that the payload is complete (`BAD_STATE`) and its SHA-256 (`BAD_PARAM`),
+  then marks the firmware valid and replies with its version.
+- `LDR_BOOT` without a valid firmware: `BAD_STATE`.
+- A disconnect during an install leaves it incomplete; the firmware stays invalid.
+
+**Anti-rollback.** The bootloader stores a security counter. A newly started firmware raises it
+to its own counter once it has checked itself, and clears `pending`. Until then, the previous
+version can still be installed.
+
+A firmware update keeps the calibration and the identity of the device.
 
 ---
 
@@ -709,7 +804,15 @@ import denstat
 denstat.list_devices() -> list[DeviceDescriptor]      # port, serial, variant (via INFO)
 denstat.connect(port: str | None = None, *, simulate: bool | SimConfig = False,
                 timeout: float = 2.0) -> Device       # None = first that answers
+denstat.connect_loader(port: str | None = None, *, simulate: bool | SimConfig = False,
+                       timeout: float = 2.0) -> Loader   # §4.11
+denstat.FirmwareImage.from_bytes(data) -> FirmwareImage # header fields, checks the payload hash
 ```
+
+`Loader` has `info: LoaderInfo`, `check(image) -> str` (why it does not fit, or empty),
+`install(image, progress=None) -> str` (the version; `progress(done, total)` after each chunk),
+`boot()`, `refresh() -> LoaderInfo` and `close()`; it is a context manager. Unlike `Device`, it
+is used from one thread.
 
 `list_devices()` opens every candidate port briefly. Ports that are in use or do not answer
 are skipped with a logged warning. If `connect()` finds nothing, its error lists the ports
@@ -728,6 +831,7 @@ class Device:                     # also a context manager (closes, cell off)
     def temperatures(self) -> list[float]
     def read_calibration(self) -> CalibrationBlob          # backup, §4.10
     def write_calibration(self, cal: CalibrationBlob | bytes) -> Calibration  # restore
+    def enter_loader(self) -> None                          # restart in the bootloader, §4.11
 
     def run(self, method: Method) -> Iterator[Chunk]       # load + run, yields as data arrives
     def run_blocking(self, method: Method, *, progress: Callable[[Chunk], None] | None = None) -> Result
@@ -848,7 +952,8 @@ class Result:
 
 ### 6.5 Exceptions
 `DenstatError` (base) → `DenstatConnectionError`, `DenstatTimeoutError`, `ProtocolError`,
-`DeviceError` (has `.code`, `.msg` from NACK), `ParameterError`, `BusyError`.
+`DeviceError` (has `.code`, `.msg` from NACK), `ParameterError`, `BusyError`, `InLoaderError`
+(the device waits in its bootloader; `.info` is its `LDR_INFO`).
 
 `DenstatConnectionError` and `DenstatTimeoutError` also inherit from the Python builtins
 `ConnectionError` and `TimeoutError`. `denstat.ConnectionError` and `denstat.TimeoutError`
@@ -906,6 +1011,13 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   public in `denstat.sim.calibration`; real devices never accept it.
   `denstat.sim.make_calibration(...)` makes such blobs for tests. It accepts `format` 1 only
   and counters from `cal_min_counter` on; the write to flash never fails.
+- Firmware (§4.11): `SimConfig(unit=SimUnit())` makes connections reach the same simulated
+  device, whose firmware version, security counter (1 at first), calibration and mode
+  (firmware or bootloader) persist; without a unit each connection gets a new device.
+  `ENTER_LOADER` ends the connection, and the next one with the same unit reaches the
+  bootloader. `SimUnit.power_cycle()` restarts the device. The bootloader accepts images signed
+  with the public test key `key_id` 0x52 (`denstat.sim.make_firmware(...)`); the firmware
+  confirms itself when it starts. The bootloader takes no time to erase or write.
 
 ---
 

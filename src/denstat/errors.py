@@ -65,6 +65,27 @@ class DeviceError(DenstatError):
         return f"device error {self.code}: {self.msg}"
 
 
+class InLoaderError(DenstatError):
+    """The device waits in its bootloader, e.g. after an interrupted firmware update.
+
+    Connect with `connect_loader` and install a firmware image.
+
+    Parameters
+    ----------
+    info : dict
+        The ``LDR_INFO`` payload of the bootloader.
+    """
+
+    def __init__(self, info: dict[str, object]) -> None:
+        super().__init__(info)
+        self.info = info
+
+    def __str__(self) -> str:
+        """Return a readable description."""
+        serial = self.info.get("serial") or "the device"
+        return f"{serial} waits in its bootloader; install firmware to start it again"
+
+
 class ParameterError(DenstatError):
     """A method or request parameter is invalid."""
 

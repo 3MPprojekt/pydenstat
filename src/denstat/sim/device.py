@@ -28,7 +28,9 @@ from denstat.sim.calibration import TEST_KEY_ID, TEST_PUBLIC_KEY, make_calibrati
 from denstat.sim.eis import EisRun
 from denstat.sim.engine import SequenceRun
 from denstat.sim.io import PULSE_IN, AuxIO
+from denstat.sim.loader import SimLoader
 from denstat.sim.models import CellModel, Randles, Resistor
+from denstat.sim.unit import SimUnit
 from denstat.transport import POLL_INTERVAL
 
 CURRENT_RANGES: dict[str, list[float]] = {
@@ -99,6 +101,9 @@ class SimConfig:
     cal_min_counter : int
         Lowest calibration counter accepted by a restore; those below count as withdrawn
         by the factory.
+    unit : SimUnit or None
+        The device itself, with its firmware and calibration, to connect to the same device
+        again, e.g. to its bootloader. None gives each connection a new device.
     """
 
     variant: str = "HR"
@@ -114,6 +119,7 @@ class SimConfig:
     trigger_period: float | None = None
     calibration: bool | bytes = True
     cal_min_counter: int = 0
+    unit: SimUnit | None = None
 
     def __post_init__(self) -> None:
         """Validate the settings."""
@@ -191,6 +197,10 @@ class SimDevice:
         Time source in s for manual control and heartbeat, replaceable for tests.
     backlog : callable, optional
         Returns the number of sent bytes the host has not read yet.
+    reset : callable, optional
+        Called after ``ENTER_LOADER`` was answered: the device restarts in its bootloader.
+    unit : SimUnit, optional
+        The device; by default ``config.unit`` or a new one.
     """
 
     def __init__(
@@ -199,16 +209,23 @@ class SimDevice:
         send: Callable[[bytes], None],
         clock: Callable[[], float] = time.monotonic,
         backlog: Callable[[], int] = lambda: 0,
+        reset: Callable[[], None] = lambda: None,
+        unit: SimUnit | None = None,
     ) -> None:
         self._config = config
         self._send = send
         self._clock = clock
         self._decoder = FrameDecoder()
         self._backlog = backlog
-        if config.calibration is True:
-            self._cal: bytes | None = make_calibration(variant=config.variant)
-        else:
-            self._cal = config.calibration or None
+        self._reset = reset
+        self.unit = unit or config.unit or SimUnit()
+        if not self.unit.calibrated:
+            self.unit.calibrated = True
+            if config.calibration is True:
+                self.unit.calibration = make_calibration(variant=config.variant)
+            else:
+                self.unit.calibration = config.calibration or None
+        self.unit.start_firmware()
         self._cal_write: _CalWrite | None = None
         self._temp_rng = np.random.default_rng(config.seed)
         self._info = self._build_info()
@@ -253,6 +270,7 @@ class SimDevice:
             MsgType.CAL_WRITE_BEGIN: self._on_cal_write_begin,
             MsgType.CAL_WRITE_CHUNK: self._on_cal_write_chunk,
             MsgType.CAL_WRITE_END: self._on_cal_write_end,
+            MsgType.ENTER_LOADER: self._on_enter_loader,
         }
 
     def receive(self, data: bytes) -> None:
@@ -506,6 +524,18 @@ class SimDevice:
         )
         return MsgType.ACK, {}
 
+    # --- Firmware update (SPEC §4.11) -----------------------------------------------
+
+    def _on_enter_loader(self, _: dict[str, Any]) -> _Reply:
+        self._require_idle_and_off()
+
+        def restart() -> None:
+            self.unit.in_loader, self.unit.reason = True, "requested"
+            self._reset()
+
+        self._after_reply = restart
+        return MsgType.ACK, {}
+
     # --- Calibration (SPEC §4.10) --------------------------------------------------
 
     def _require_idle_and_off(self) -> None:
@@ -515,7 +545,7 @@ class SimDevice:
 
     def _on_cal_read(self, payload: dict[str, Any]) -> _Reply:
         self._require_idle_and_off()
-        if self._cal is None:
+        if self.unit.calibration is None:
             raise _Nack(ErrorCode.CAL_INVALID, "no calibration")
         offset, length = payload.get("offset"), payload.get("length")
         for name, value in (("offset", offset), ("length", length)):
@@ -524,11 +554,16 @@ class SimDevice:
         assert isinstance(offset, int) and isinstance(length, int)
         if length == 0:
             raise _Nack(ErrorCode.BAD_PARAM, "length")
-        if offset > len(self._cal):
+        if offset > len(self.unit.calibration):
             raise _Nack(ErrorCode.OUT_OF_RANGE, "offset")
-        data = self._cal[offset : offset + min(length, CHUNK_SIZE)]
-        sha256 = hashlib.sha256(self._cal).digest()
-        reply = {"total": len(self._cal), "offset": offset, "data": data, "sha256": sha256}
+        data = self.unit.calibration[offset : offset + min(length, CHUNK_SIZE)]
+        sha256 = hashlib.sha256(self.unit.calibration).digest()
+        reply = {
+            "total": len(self.unit.calibration),
+            "offset": offset,
+            "data": data,
+            "sha256": sha256,
+        }
         return MsgType.CAL_DATA, reply
 
     def _on_cal_write_begin(self, payload: dict[str, Any]) -> _Reply:
@@ -591,7 +626,7 @@ class SimDevice:
         counter = body.get("counter")
         if not isinstance(counter, int) or counter < self._config.cal_min_counter:
             raise _Nack(ErrorCode.CAL_WITHDRAWN, "the factory has withdrawn this calibration")
-        self._cal = blob
+        self.unit.calibration = blob
         self._info["cal"] = _cal_fields(blob)
         return MsgType.ACK, {"cal": self._info["cal"]}
 
@@ -615,10 +650,10 @@ class SimDevice:
             "hw_rev": "A",
             "variant": self._config.variant,
             "serial": "SIM-0001",
-            "fw_version": "0.1.0",
+            "fw_version": self.unit.fw_version,
             "protocol_version": PROTOCOL_VERSION,
-            "features": ["cal_backup"],
-            "cal": _cal_fields(self._cal),
+            "features": ["cal_backup", "fw_update"],
+            "cal": _cal_fields(self.unit.calibration),
             "potential_range": [-5.0, 5.0],
             "compliance_v": 12.0,
             "current_ranges": CURRENT_RANGES[self._config.variant],
@@ -658,6 +693,8 @@ class SimDevice:
 class SimTransport:
     """In-process `Transport` connected to a `SimDevice`.
 
+    If the device is in its bootloader, the transport connects to a `SimLoader` instead.
+
     Parameters
     ----------
     config : SimConfig
@@ -668,32 +705,61 @@ class SimTransport:
         self._to_host = bytearray()
         self._ready = threading.Condition()
         self._closed = False
-        self.device = SimDevice(config, self._enqueue, backlog=lambda: len(self._to_host))
+        self._reset = False
+        unit = config.unit or SimUnit()
+        self.device: SimDevice | SimLoader
+        if unit.in_loader:
+            identity = {
+                "model": "DenStat",
+                "hw_rev": "A",
+                "variant": config.variant,
+                "serial": "SIM-0001",
+            }
+            self.device = SimLoader(unit, identity, self._enqueue, self._on_reset)
+        else:
+            self.device = SimDevice(
+                config,
+                self._enqueue,
+                backlog=lambda: len(self._to_host),
+                reset=self._on_reset,
+                unit=unit,
+            )
 
     def _enqueue(self, data: bytes) -> None:
         with self._ready:
             self._to_host += data
             self._ready.notify_all()
 
+    def _on_reset(self) -> None:
+        """Restart the device: its USB port disappears once the host has read the reply."""
+        with self._ready:
+            self._reset = True
+            self._ready.notify_all()
+
     def read(self) -> bytes:
         """Return bytes sent by the simulated device."""
         with self._ready:
-            self._ready.wait_for(lambda: self._to_host or self._closed, POLL_INTERVAL)
+            self._ready.wait_for(
+                lambda: self._to_host or self._closed or self._reset, POLL_INTERVAL
+            )
             if self._closed:
                 raise DenstatConnectionError("the simulated device is closed")
+            if self._reset and not self._to_host:
+                raise DenstatConnectionError("the simulated device restarted")
             data = bytes(self._to_host)
             self._to_host.clear()
             return data
 
     def write(self, data: bytes) -> None:
         """Pass bytes to the simulated device."""
-        if self._closed:
+        if self._closed or self._reset:
             raise DenstatConnectionError("the simulated device is closed")
         self.device.receive(data)
 
     def close(self) -> None:
         """Close the connection, which the device sees as a USB disconnect."""
-        self.device.disconnect()
+        if not self._reset:
+            self.device.disconnect()
         with self._ready:
             self._closed = True
             self._ready.notify_all()

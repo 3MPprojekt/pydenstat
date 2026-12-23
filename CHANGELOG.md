@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Firmware update: `Device.enter_loader()`, `connect_loader()` and `Loader` with `check()`,
+  `install()` and `boot()`, `FirmwareImage`; `InLoaderError` when a device waits in its
+  bootloader (SPEC v0.10). The simulator has a bootloader and keeps a device between
+  connections with `SimConfig(unit=SimUnit())`; `denstat.sim.make_firmware()` makes images.
 - Backup and restore of the calibration signed by the factory: `Device.read_calibration()`,
   `Device.write_calibration()`, `CalibrationBlob`; `DeviceInfo.features` and
   `Calibration.sha256` (SPEC v0.9). The simulator signs its calibration with a public test

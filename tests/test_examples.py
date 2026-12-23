@@ -38,7 +38,7 @@ def run(code: list[str], cwd: Path) -> str:
 
 def test_all_examples_are_covered() -> None:
     assert {path.stem for path in EXAMPLES} == set(EXPECTED)
-    assert len(SNIPPETS) == 6
+    assert len(SNIPPETS) == 7
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)

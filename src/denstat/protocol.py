@@ -39,6 +39,12 @@ class MsgType(IntEnum):
     CAL_WRITE_BEGIN = 0x42
     CAL_WRITE_CHUNK = 0x43
     CAL_WRITE_END = 0x44
+    ENTER_LOADER = 0x50
+    # Host to bootloader (SPEC §4.11); the bootloader also answers GET_INFO and PING
+    LDR_BEGIN = 0x60
+    LDR_CHUNK = 0x61
+    LDR_END = 0x62
+    LDR_BOOT = 0x63
     # Device to host
     ACK = 0x81
     NACK = 0x82
@@ -48,6 +54,7 @@ class MsgType(IntEnum):
     IO_STATE = 0x86
     TEMPS = 0x87
     CAL_DATA = 0x88
+    LDR_INFO = 0x89
     DATA = 0x90
     EIS_POINT = 0x91
     EVENT = 0x92

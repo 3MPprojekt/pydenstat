@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-23)
 
 - Firmware update: `Device.enter_loader()`, `connect_loader()` and `Loader` with `check()`,
   `install()` and `boot()`, `FirmwareImage`; `InLoaderError` when a device waits in its

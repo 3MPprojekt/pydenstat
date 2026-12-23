@@ -12,8 +12,8 @@ authors:
     family-names: Voltmann
     orcid: "https://orcid.org/0009-0003-9083-6556"
   - name: "3MP Projekt s.r.o."
-version: 0.1.0
-date-released: 2026-12-20
+version: 0.2.0
+date-released: 2026-12-23
 license: MIT
 repository-code: "https://gitlab.com/3mpprojekt/pydenstat"
 keywords:

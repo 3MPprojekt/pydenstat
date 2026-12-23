@@ -1,5 +1,6 @@
 """Device information, status and single readings (SPEC §4.3, §4.4)."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
@@ -48,12 +49,43 @@ class Calibration:
     due : str or None
         ISO 8601 date of the last day before the next calibration is overdue;
         None if the device has no such date.
+    sha256 : str or None
+        SHA-256 of the calibration blob in hex (SPEC §4.10); None without a calibration
+        or if the firmware cannot back it up.
     """
 
     valid: bool
     date: str | None
     temp_c: float | None
     due: str | None = None
+    sha256: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Calibration":
+        """Parse ``INFO.cal``.
+
+        Raises
+        ------
+        ProtocolError
+            If a field has the wrong type.
+        """
+        try:
+            sha256 = data.get("sha256")
+            if sha256 is not None and not (
+                isinstance(sha256, str) and re.fullmatch("[0-9a-f]{64}", sha256)
+            ):
+                raise TypeError("'sha256' is not 64 hex digits")
+            return cls(
+                _typed(data, "valid", bool),
+                data.get("date"),
+                data.get("temp_c"),
+                data.get("due"),
+                sha256,
+            )
+        except KeyError as exc:
+            raise ProtocolError(f"calibration lacks field {exc}") from exc
+        except (TypeError, AttributeError) as exc:
+            raise ProtocolError(f"invalid calibration: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -124,6 +156,8 @@ class DeviceInfo:
         Highest sampling rate in Hz.
     temps : tuple of TempSensor
         Temperature sensors, in the order of `Device.temperatures`.
+    features : tuple of str
+        Optional functions of the firmware, e.g. ``"cal_backup"`` (SPEC §4.4).
     columns : mapping of int to Column
         All DATA columns that can be decoded.
     raw : dict
@@ -148,6 +182,7 @@ class DeviceInfo:
     max_sample_rate: float
     io: IOInfo
     temps: tuple[TempSensor, ...]
+    features: tuple[str, ...]
     columns: ColumnTable = field(repr=False)
     raw: dict[str, Any] = field(repr=False)
 
@@ -172,12 +207,7 @@ class DeviceInfo:
                 serial=_typed(data, "serial", str),
                 fw_version=_typed(data, "fw_version", str),
                 protocol_version=_typed(data, "protocol_version", int),
-                cal=Calibration(
-                    _typed(cal, "valid", bool),
-                    cal.get("date"),
-                    cal.get("temp_c"),
-                    cal.get("due"),
-                ),
+                cal=Calibration.from_dict(cal),
                 potential_range=_pair(data, "potential_range"),
                 compliance_v=_number(data, "compliance_v"),
                 current_ranges=tuple(float(i) for i in _typed(data, "current_ranges", list)),
@@ -206,6 +236,11 @@ class DeviceInfo:
                 temps=tuple(
                     TempSensor(_typed(s, "name", str), _number(s, "limit_c"))
                     for s in _typed(data, "temps", list)
+                ),
+                features=tuple(
+                    name
+                    for name in (_typed(data, "features", list) if "features" in data else [])
+                    if isinstance(name, str)
                 ),
                 columns=column_table(data.get("columns")),
                 raw=data,

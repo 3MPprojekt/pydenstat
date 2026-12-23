@@ -309,11 +309,35 @@ def test_device_log_and_calibration_warning(caplog: pytest.LogCaptureFixture) ->
         {"columns": 3},
         {"temps": 4},
         {"temps": [{"name": "analog", "limit_c": None}]},
+        {"features": "cal_backup"},
     ],
 )
 def test_invalid_info(change: dict[str, Any]) -> None:
     with pytest.raises(denstat.ProtocolError, match="invalid INFO"):
         DeviceInfo.from_dict({**sim_info(), **change})
+
+
+@pytest.mark.parametrize(
+    ("cal", "match"),
+    [
+        ({"valid": True, "sha256": "AB" * 32}, "invalid calibration"),
+        ({"valid": True, "sha256": bytes(32)}, "invalid calibration"),
+        ({"date": "2027-01-15"}, "lacks field 'valid'"),
+    ],
+)
+def test_invalid_calibration_info(cal: dict[str, Any], match: str) -> None:
+    with pytest.raises(denstat.ProtocolError, match=match):
+        DeviceInfo.from_dict({**sim_info(), "cal": cal})
+
+
+def test_features() -> None:
+    assert DeviceInfo.from_dict({**sim_info(), "features": ["cal_backup", 3, "new"]}).features == (
+        "cal_backup",
+        "new",
+    )
+    info = sim_info()
+    del info["features"]
+    assert DeviceInfo.from_dict(info).features == ()
 
 
 def test_info_fields() -> None:

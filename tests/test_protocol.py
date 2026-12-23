@@ -289,7 +289,7 @@ def test_unknown_message_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
 def test_message_types() -> None:
     assert not any(t >= 0xE0 for t in MsgType)
     replies = {t.name for t in MsgType if t.is_reply}
-    assert replies == {"ACK", "NACK", "INFO", "STATUS", "READING", "IO_STATE", "TEMPS"}
+    assert replies == {"ACK", "NACK", "INFO", "STATUS", "READING", "IO_STATE", "TEMPS", "CAL_DATA"}
 
 
 def test_point_flags() -> None:

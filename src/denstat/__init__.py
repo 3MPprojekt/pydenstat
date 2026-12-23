@@ -1,6 +1,7 @@
 """Python driver for the DenStat isolated potentiostat/galvanostat."""
 
 from denstat import sim
+from denstat.calibration import CalibrationBlob
 from denstat.device import Device, connect
 from denstat.discovery import DeviceDescriptor, list_devices
 from denstat.eis import EIS
@@ -15,10 +16,10 @@ from denstat.errors import (
     ProtocolError,
     TimeoutError,
 )
-from denstat.info import Control, DeviceInfo, Reading, Status, TempSensor
+from denstat.info import Calibration, Control, DeviceInfo, Reading, Status, TempSensor
 from denstat.io import IO, IOState
 from denstat.methods import Method
-from denstat.protocol import PointFlag
+from denstat.protocol import ErrorCode, PointFlag
 from denstat.recipes import (
     CA,
     CCD,
@@ -55,6 +56,8 @@ __all__ = [
     "PAD",
     "SWV",
     "BusyError",
+    "Calibration",
+    "CalibrationBlob",
     "Chunk",
     "ConnectionError",
     "Control",
@@ -65,6 +68,7 @@ __all__ = [
     "DeviceDescriptor",
     "DeviceError",
     "DeviceInfo",
+    "ErrorCode",
     "Event",
     "IOState",
     "Method",

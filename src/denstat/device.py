@@ -1,5 +1,7 @@
 """Connection to a device and manual control (SPEC §6.1, §6.2)."""
 
+import dataclasses
+import hashlib
 import logging
 import math
 import threading
@@ -8,6 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal
 
+from denstat.calibration import CHUNK_SIZE, CalibrationBlob
 from denstat.errors import (
     BusyError,
     DenstatConnectionError,
@@ -18,7 +21,7 @@ from denstat.errors import (
     ProtocolError,
 )
 from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder
-from denstat.info import DeviceInfo, Reading, Status
+from denstat.info import Calibration, DeviceInfo, Reading, Status
 from denstat.io import IO
 from denstat.methods import Method, check_index
 from denstat.protocol import (
@@ -39,6 +42,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger("denstat")
 
 _LOAD_TIMEOUT = 5.0
+_CAL_WRITE_TIMEOUT = 5.0  # checking the signature and writing flash
 _MAX_HEARTBEAT_INTERVAL = 1.0
 
 _LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warn": logging.WARNING}
@@ -240,6 +244,92 @@ class Device:
             return [float(t) for t in payload["t"]]
         except (KeyError, TypeError, ValueError) as exc:
             raise ProtocolError(f"invalid TEMPS: {exc}") from exc
+
+    # --- Calibration ----------------------------------------------------------------
+
+    def read_calibration(self) -> CalibrationBlob:
+        """Read the calibration of the device, for a backup (SPEC §4.10).
+
+        Returns
+        -------
+        CalibrationBlob
+            The signed calibration; save `CalibrationBlob.blob` to restore it later.
+
+        Raises
+        ------
+        DeviceError
+            If the device has no calibration (code ``CAL_INVALID``) or cannot back it up.
+        BusyError
+            If a method is running or the cell is on.
+        ProtocolError
+            If the data read does not match its checksum.
+        """
+        data = bytearray()
+        with self._lock:  # no other request may come between the pieces
+            while True:
+                payload = {"offset": len(data), "length": CHUNK_SIZE}
+                reply = self._request(MsgType.CAL_READ, MsgType.CAL_DATA, payload)
+                try:
+                    total, offset = int(reply["total"]), int(reply["offset"])
+                    chunk, sha256 = bytes(reply["data"]), bytes(reply["sha256"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ProtocolError(f"invalid CAL_DATA: {exc}") from exc
+                if offset != len(data) or offset + len(chunk) > total:
+                    raise ProtocolError(f"CAL_DATA at offset {offset} does not fit")
+                if not chunk and len(data) < total:
+                    raise ProtocolError("CAL_DATA stopped before the end")
+                data += chunk
+                if len(data) == total:
+                    break
+        if hashlib.sha256(data).digest() != sha256:
+            raise ProtocolError("the calibration read does not match its SHA-256")
+        try:
+            return CalibrationBlob.from_bytes(bytes(data))
+        except ParameterError as exc:
+            raise ProtocolError(f"the device sent an invalid calibration: {exc}") from exc
+
+    def write_calibration(self, calibration: CalibrationBlob | bytes) -> Calibration:
+        """Write a calibration back to the device (SPEC §4.10).
+
+        The device checks the factory's signature and that the calibration belongs to
+        it. If anything fails, it keeps the calibration it had.
+
+        Parameters
+        ----------
+        calibration : CalibrationBlob or bytes
+            A blob from `read_calibration`, of this device.
+
+        Returns
+        -------
+        Calibration
+            The calibration now in use; `info` is updated with it.
+
+        Raises
+        ------
+        ParameterError
+            If `calibration` is not a calibration blob.
+        DeviceError
+            If the device refuses it; ``code`` is e.g. ``BAD_SIGNATURE``,
+            ``WRONG_DEVICE`` or ``CAL_WITHDRAWN``.
+        BusyError
+            If a method is running or the cell is on.
+        """
+        if not isinstance(calibration, CalibrationBlob):
+            calibration = CalibrationBlob.from_bytes(calibration)
+        blob = calibration.blob
+        with self._lock:
+            begin = {"size": len(blob), "sha256": bytes.fromhex(calibration.sha256)}
+            self._request(MsgType.CAL_WRITE_BEGIN, MsgType.ACK, begin)
+            for offset in range(0, len(blob), CHUNK_SIZE):
+                chunk = {"offset": offset, "data": blob[offset : offset + CHUNK_SIZE]}
+                self._request(MsgType.CAL_WRITE_CHUNK, MsgType.ACK, chunk)
+            timeout = max(self._timeout, _CAL_WRITE_TIMEOUT)
+            reply = self._request(MsgType.CAL_WRITE_END, MsgType.ACK, None, timeout)
+            cal = Calibration.from_dict(reply.get("cal") or {})
+            self.info = dataclasses.replace(
+                self.info, cal=cal, raw={**self.info.raw, "cal": reply.get("cal")}
+            )
+        return cal
 
     # --- Runs -----------------------------------------------------------------------
 

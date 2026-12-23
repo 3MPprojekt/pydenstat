@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Backup and restore of the calibration signed by the factory: `Device.read_calibration()`,
+  `Device.write_calibration()`, `CalibrationBlob`; `DeviceInfo.features` and
+  `Calibration.sha256` (SPEC v0.9). The simulator signs its calibration with a public test
+  key; `denstat.sim.make_calibration()` makes more for tests.
 - Discovery matches the DenStat V1 USB identity: VID 0x16C0, PID 0x05E1, product string
   starting with `DenStat`; the bootloader's port is skipped (SPEC v0.8.1).
 

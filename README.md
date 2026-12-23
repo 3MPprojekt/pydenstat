@@ -166,6 +166,31 @@ with denstat.connect(simulate=denstat.SimConfig(mux_channels=8)) as dev:
 
 All channels of a multiplexer are disconnected after power-up.
 
+## Calibration backup
+
+The calibration is made and signed at the factory. You can save it and write it back, for
+instance after a fault, but not change it: the device checks the signature and that the
+calibration is its own.
+
+```python
+from pathlib import Path
+
+import denstat
+
+with denstat.connect(simulate=True) as dev:
+    if "cal_backup" in dev.info.features:
+        backup = dev.read_calibration()
+        print(backup.serial, backup.date, backup.due)
+        Path(f"{backup.serial}.cal").write_bytes(backup.blob)
+
+        dev.write_calibration(Path(f"{backup.serial}.cal").read_bytes())
+        assert dev.info.cal.sha256 == backup.sha256
+```
+
+The cell must be off. A refused calibration raises `DeviceError`, whose `code` says why, e.g.
+`ErrorCode.WRONG_DEVICE`. The simulator accepts calibrations made with
+`denstat.sim.make_calibration()`.
+
 ## Examples
 
 | File | Content |

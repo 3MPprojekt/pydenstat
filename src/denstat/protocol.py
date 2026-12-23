@@ -35,6 +35,10 @@ class MsgType(IntEnum):
     TRIGGER_CFG = 0x32
     MUX_SELECT = 0x33
     GET_TEMPS = 0x40
+    CAL_READ = 0x41
+    CAL_WRITE_BEGIN = 0x42
+    CAL_WRITE_CHUNK = 0x43
+    CAL_WRITE_END = 0x44
     # Device to host
     ACK = 0x81
     NACK = 0x82
@@ -43,6 +47,7 @@ class MsgType(IntEnum):
     READING = 0x85
     IO_STATE = 0x86
     TEMPS = 0x87
+    CAL_DATA = 0x88
     DATA = 0x90
     EIS_POINT = 0x91
     EVENT = 0x92
@@ -68,6 +73,12 @@ class ErrorCode(IntEnum):
     HW_FAULT = 8
     OVERTEMP = 9
     CAL_INVALID = 10
+    BAD_SIGNATURE = 11
+    WRONG_DEVICE = 12
+    FLASH_ERROR = 13
+    DOWNGRADE = 14
+    BAD_STATE = 15
+    CAL_WITHDRAWN = 16
 
 
 class PointFlag(IntFlag):

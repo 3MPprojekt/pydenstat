@@ -1,6 +1,7 @@
 """Simulated firmware and the in-process transport connecting to it (SPEC §7)."""
 
 import copy
+import hashlib
 import math
 import threading
 import time
@@ -9,8 +10,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+import msgpack
 import numpy as np
 
+from denstat.calibration import CHUNK_SIZE, SIGN_PREFIX
 from denstat.errors import DenstatConnectionError, ParameterError, ProtocolError
 from denstat.framing import PROTOCOL_VERSION, Frame, FrameDecoder, encode_frame
 from denstat.info import DeviceInfo
@@ -18,8 +21,10 @@ from denstat.io import EDGES, check_mux_channel, check_outputs, check_pulse
 from denstat.methods import check_payload
 from denstat.protocol import ErrorCode, MsgType, decode_map, encode_message
 from denstat.sequence import resolve_items
+from denstat.sim import ed25519
 from denstat.sim.analog import AnalogFrontEnd, State
 from denstat.sim.base import SimRun
+from denstat.sim.calibration import TEST_KEY_ID, TEST_PUBLIC_KEY, make_calibration
 from denstat.sim.eis import EisRun
 from denstat.sim.engine import SequenceRun
 from denstat.sim.io import PULSE_IN, AuxIO
@@ -45,6 +50,7 @@ _EIS_PARAMS: dict[str, dict[str, Any]] = {
 
 
 _MAX_MUX_CHANNELS = 256
+_MAX_CAL_BYTES = 2032  # one 2 KB flash page minus its header, as on the device
 _OPEN_RESISTANCE = 1e12  # Ω, seen if no multiplexer channel is selected
 
 # Run in place of techniques announced with SimConfig.extra_techniques
@@ -87,6 +93,12 @@ class SimConfig:
     trigger_period : float or None
         Time in s of run time between pulses (1 ms long) at the trigger input, also while
         waiting for the start of a run; ``None`` for no pulses.
+    calibration : bool or bytes
+        The calibration at power-up: ``True`` for one signed for this device by
+        `make_calibration`, ``False`` for none, or a blob, which is taken as it is.
+    cal_min_counter : int
+        Lowest calibration counter accepted by a restore; those below count as withdrawn
+        by the factory.
     """
 
     variant: str = "HR"
@@ -100,6 +112,8 @@ class SimConfig:
     mux_channels: int = 0
     io_loopback: bool = False
     trigger_period: float | None = None
+    calibration: bool | bytes = True
+    cal_min_counter: int = 0
 
     def __post_init__(self) -> None:
         """Validate the settings."""
@@ -120,6 +134,8 @@ class SimConfig:
         period = self.trigger_period
         if period is not None and not (math.isfinite(period) and period >= 2 * PULSE_IN):
             raise ParameterError(f"trigger_period = {period} s is shorter than {2 * PULSE_IN} s")
+        if isinstance(self.calibration, bytes) and not 0 < len(self.calibration) <= _MAX_CAL_BYTES:
+            raise ParameterError(f"calibration must be 1 to {_MAX_CAL_BYTES} bytes")
 
 
 class _Nack(Exception):
@@ -139,6 +155,27 @@ def _check_index(name: str, value: object, count: int) -> int:
 
 
 _Reply = tuple[MsgType, dict[str, Any]]
+
+
+@dataclass
+class _CalWrite:
+    """A calibration being written (SPEC §4.10)."""
+
+    size: int
+    sha256: bytes
+    data: bytearray = field(default_factory=bytearray)
+
+
+def _cal_fields(blob: bytes | None) -> dict[str, Any]:
+    """Return ``INFO.cal`` for a stored blob."""
+    try:
+        outer = msgpack.unpackb(blob) if blob else None
+        body = msgpack.unpackb(outer["body"]) if outer else None
+        assert blob is not None and isinstance(body, dict)
+        fields = {key: body.get(key) for key in ("date", "due", "temp_c")}
+        return {"valid": True, **fields, "sha256": hashlib.sha256(blob).hexdigest()}
+    except (AssertionError, KeyError, TypeError, ValueError, msgpack.UnpackException):
+        return {"valid": False, "date": None, "due": None, "temp_c": None, "sha256": None}
 
 
 class SimDevice:
@@ -168,6 +205,11 @@ class SimDevice:
         self._clock = clock
         self._decoder = FrameDecoder()
         self._backlog = backlog
+        if config.calibration is True:
+            self._cal: bytes | None = make_calibration(variant=config.variant)
+        else:
+            self._cal = config.calibration or None
+        self._cal_write: _CalWrite | None = None
         self._temp_rng = np.random.default_rng(config.seed)
         self._info = self._build_info()
         self._parsed_info = DeviceInfo.from_dict(self._info)
@@ -207,12 +249,18 @@ class SimDevice:
             MsgType.IO_GET: self._on_io_get,
             MsgType.TRIGGER_CFG: self._on_trigger_cfg,
             MsgType.MUX_SELECT: self._on_mux_select,
+            MsgType.CAL_READ: self._on_cal_read,
+            MsgType.CAL_WRITE_BEGIN: self._on_cal_write_begin,
+            MsgType.CAL_WRITE_CHUNK: self._on_cal_write_chunk,
+            MsgType.CAL_WRITE_END: self._on_cal_write_end,
         }
 
     def receive(self, data: bytes) -> None:
         """Process bytes sent by the host."""
         for frame in self._decoder.feed(data):
             self._check_heartbeat()
+            if self._cal_write is not None and not self._link_alive():
+                self._cal_write = None  # the host went away in the middle of a write
             self._last_frame = self._clock()
             reply_type, payload = self._handle(frame)
             self._send(encode_message(reply_type, frame.header.seq, payload))
@@ -227,6 +275,7 @@ class SimDevice:
             run.interrupt("disconnected")
             run.join(5.0)
         self._analog.on = False
+        self._cal_write = None
 
     @property
     def cell_on(self) -> bool:
@@ -457,6 +506,95 @@ class SimDevice:
         )
         return MsgType.ACK, {}
 
+    # --- Calibration (SPEC §4.10) --------------------------------------------------
+
+    def _require_idle_and_off(self) -> None:
+        self._require_idle()
+        if self._analog.on:
+            raise _Nack(ErrorCode.BUSY, "the cell is on")
+
+    def _on_cal_read(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle_and_off()
+        if self._cal is None:
+            raise _Nack(ErrorCode.CAL_INVALID, "no calibration")
+        offset, length = payload.get("offset"), payload.get("length")
+        for name, value in (("offset", offset), ("length", length)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise _Nack(ErrorCode.BAD_PARAM, name)
+        assert isinstance(offset, int) and isinstance(length, int)
+        if length == 0:
+            raise _Nack(ErrorCode.BAD_PARAM, "length")
+        if offset > len(self._cal):
+            raise _Nack(ErrorCode.OUT_OF_RANGE, "offset")
+        data = self._cal[offset : offset + min(length, CHUNK_SIZE)]
+        sha256 = hashlib.sha256(self._cal).digest()
+        reply = {"total": len(self._cal), "offset": offset, "data": data, "sha256": sha256}
+        return MsgType.CAL_DATA, reply
+
+    def _on_cal_write_begin(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle_and_off()
+        self._cal_write = None  # a new BEGIN discards an open write
+        size, sha256 = payload.get("size"), payload.get("sha256")
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise _Nack(ErrorCode.BAD_PARAM, "size")
+        if not isinstance(sha256, bytes) or len(sha256) != 32:
+            raise _Nack(ErrorCode.BAD_PARAM, "sha256")
+        if size > _MAX_CAL_BYTES:
+            raise _Nack(ErrorCode.OUT_OF_RANGE, f"size: at most {_MAX_CAL_BYTES} bytes")
+        self._cal_write = _CalWrite(size, sha256)
+        return MsgType.ACK, {}
+
+    def _on_cal_write_chunk(self, payload: dict[str, Any]) -> _Reply:
+        self._require_idle_and_off()
+        write = self._cal_write
+        offset, data = payload.get("offset"), payload.get("data")
+        if write is None:
+            raise _Nack(ErrorCode.BAD_STATE, "no write was begun")
+        if not isinstance(data, bytes) or not 0 < len(data) <= CHUNK_SIZE:
+            raise _Nack(ErrorCode.BAD_PARAM, "data")
+        if offset != len(write.data) or isinstance(offset, bool):
+            self._cal_write = None
+            raise _Nack(ErrorCode.BAD_STATE, f"offset: expected {len(write.data)}")
+        if len(write.data) + len(data) > write.size:
+            self._cal_write = None
+            raise _Nack(ErrorCode.OUT_OF_RANGE, "data: beyond size")
+        write.data += data
+        return MsgType.ACK, {}
+
+    def _on_cal_write_end(self, _: dict[str, Any]) -> _Reply:
+        self._require_idle_and_off()
+        write, self._cal_write = self._cal_write, None
+        if write is None or len(write.data) != write.size:
+            raise _Nack(ErrorCode.BAD_STATE, "the calibration is incomplete")
+        blob = bytes(write.data)
+        if hashlib.sha256(blob).digest() != write.sha256:
+            raise _Nack(ErrorCode.BAD_PARAM, "sha256 does not match")
+        try:
+            outer = msgpack.unpackb(blob)
+            body_bytes, sig = outer["body"], outer["sig"]
+            body = msgpack.unpackb(body_bytes)
+            if not (isinstance(body_bytes, bytes) and isinstance(sig, bytes)):
+                raise TypeError("body and sig must be bytes")
+            if not isinstance(body, dict):
+                raise TypeError("the body is not a map")
+        except (KeyError, TypeError, ValueError, msgpack.UnpackException) as exc:
+            raise _Nack(ErrorCode.BAD_PARAM, f"not a calibration: {exc}") from exc
+        if body.get("key_id") != TEST_KEY_ID:
+            raise _Nack(ErrorCode.BAD_SIGNATURE, "unknown key")
+        if not ed25519.verify(TEST_PUBLIC_KEY, SIGN_PREFIX + body_bytes, sig):
+            raise _Nack(ErrorCode.BAD_SIGNATURE, "the signature is not valid")
+        for key in ("serial", "hw_rev", "variant"):
+            if body.get(key) != self._info[key]:
+                raise _Nack(ErrorCode.WRONG_DEVICE, f"{key}: {body.get(key)!r}")
+        if body.get("format") != 1:
+            raise _Nack(ErrorCode.UNSUPPORTED, f"format {body.get('format')!r}")
+        counter = body.get("counter")
+        if not isinstance(counter, int) or counter < self._config.cal_min_counter:
+            raise _Nack(ErrorCode.CAL_WITHDRAWN, "the factory has withdrawn this calibration")
+        self._cal = blob
+        self._info["cal"] = _cal_fields(blob)
+        return MsgType.ACK, {"cal": self._info["cal"]}
+
     @staticmethod
     def _validate(check: Callable[..., None], *args: Any) -> None:
         try:
@@ -479,7 +617,8 @@ class SimDevice:
             "serial": "SIM-0001",
             "fw_version": "0.1.0",
             "protocol_version": PROTOCOL_VERSION,
-            "cal": {"valid": True, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4},
+            "features": ["cal_backup"],
+            "cal": _cal_fields(self._cal),
             "potential_range": [-5.0, 5.0],
             "compliance_v": 12.0,
             "current_ranges": CURRENT_RANGES[self._config.variant],

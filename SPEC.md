@@ -1,6 +1,14 @@
-# pydenstat — Specification v0.8
+# pydenstat — Specification v0.9
 
 ## Changelog
+
+**v0.9** (2026-12-23)
+- Backup and restore of the signed calibration: `CAL_READ`, `CAL_WRITE_BEGIN`, `_CHUNK`, `_END`,
+  `CAL_DATA` (§4.3, §4.10). Creating or signing a calibration stays out of scope (§1).
+- `INFO.features` lists optional firmware functions; `INFO.cal.sha256` (§4.4).
+- `NACK` codes 11–16 (§4.7).
+- Simulator: calibration signed with a public test key, `SimConfig(calibration=…,
+  cal_min_counter=…)`, `denstat.sim.make_calibration` (§7).
 
 **v0.8.1** (2026-12-22)
 - Discovery: USB VID/PID 0x16C0/0x05E1 and product string prefix `DenStat` defined; the
@@ -85,11 +93,13 @@ device firmware.
 - Manual control (cell on/off, set potential/current, single readings)
 - Auxiliary I/O: digital in/out, analog out, trigger, multiplexer channel select
 - Read-only device info, calibration status and temperatures
+- Backup and restore of the calibration signed by the factory (§4.10); the device checks
+  the signature
 - A simulator that speaks the same protocol (`simulate=True`)
 - Data export (CSV + JSON metadata)
 
 **Out of scope (closed, not in this repo — do not implement)**
-- Writing calibration, firmware update / bootloader, factory commands
+- Creating or signing a calibration, firmware update / bootloader, factory commands
 - GUI, EIS fitting, peak analysis, reports
 - Message type range `0xE0–0xFF` is reserved for vendor commands; the driver must
   never send them and must ignore them if received.
@@ -211,6 +221,10 @@ Host → device:
 | 0x32 | `TRIGGER_CFG` | `{"out_on_start": bool, "out_pulse_s": float, "in_start": bool, "in_edge": "rising"\|"falling"}` | `ACK`/`NACK` |
 | 0x33 | `MUX_SELECT` | `{"channel": int\|null}` (null = all open) | `ACK`/`NACK` |
 | 0x40 | `GET_TEMPS` | — | `TEMPS` |
+| 0x41 | `CAL_READ` | `{"offset": int, "length": int}` | `CAL_DATA` / `NACK` (§4.10) |
+| 0x42 | `CAL_WRITE_BEGIN` | `{"size": int, "sha256": bin(32)}` | `ACK` / `NACK` |
+| 0x43 | `CAL_WRITE_CHUNK` | `{"offset": int, "data": bin}` | `ACK` / `NACK` |
+| 0x44 | `CAL_WRITE_END` | — | `ACK {"cal": <as INFO.cal>}` / `NACK` |
 
 Device → host:
 
@@ -223,6 +237,7 @@ Device → host:
 | 0x85 | `READING` | `{"E": float, "I": float, "E_ce": float, "current_range": int, "flags": int}` |
 | 0x86 | `IO_STATE` | `{"dout": [bool×4], "din": [bool×4], "aout": float, "trig_in": bool}` |
 | 0x87 | `TEMPS` | `{"t": [float]}`, one per entry of `INFO.temps`, in °C |
+| 0x88 | `CAL_DATA` | `{"total": int, "offset": int, "data": bin, "sha256": bin(32)}` (§4.10) |
 | 0x90 | `DATA` | packed block, §4.6 |
 | 0x91 | `EIS_POINT` | §4.6.2 |
 | 0x92 | `EVENT` | `{"t": float, "kind": str, ...}` (§4.8) |
@@ -230,7 +245,7 @@ Device → host:
 | 0x9F | `LOG` | `{"level": "debug"\|"info"\|"warn", "msg": str}` |
 
 Request/response: the driver waits for the reply with matching `seq`
-(timeout 2 s default; `METHOD_LOAD` 5 s). Unsolicited messages (`DATA`, `EIS_POINT`,
+(timeout 2 s default; `METHOD_LOAD` and `CAL_WRITE_END` 5 s). Unsolicited messages (`DATA`, `EIS_POINT`,
 `EVENT`, `DONE`, `LOG`) may arrive at any time and are dispatched to the active run.
 Since the device's own counter can coincide with a request `seq`, a frame is a reply only
 if its type is in `0x81–0x8F` **and** its `seq` matches.
@@ -262,7 +277,9 @@ Auxiliary I/O:
 {
   "model": "DenStat", "hw_rev": "A", "variant": "HR", "serial": "DS-000123",
   "fw_version": "0.1.0", "protocol_version": 1,
-  "cal": {"valid": true, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4},
+  "features": ["cal_backup"],
+  "cal": {"valid": true, "date": "2027-01-15", "due": "2028-01-15", "temp_c": 23.4,
+          "sha256": "e83595a144312ede3c9fba04a077c8517fc2e7e028fb6cea9190457fcf4ee9e7"},
   "potential_range": [-5.0, 5.0],
   "compliance_v": 12.0,
   "current_ranges": [0.0125, 0.00125, 0.000125, 0.0000125],
@@ -298,6 +315,15 @@ Auxiliary I/O:
 may be used; from the next day on it is overdue. It is null if there is no such date. Both are
 ISO 8601 dates. The device does not compare `due` with the present date, as it has no clock:
 the host warns. `cal.valid` is unaffected by it.
+
+`cal.sha256` is the SHA-256 of the calibration blob (§4.10) as 64 lowercase hex digits, a
+string and not `bin`, because hosts store `INFO` as JSON. It is null without a calibration and
+absent if the firmware cannot back it up. A host compares it with a stored backup.
+
+`features` (optional, absent = none) lists optional firmware functions: `"cal_backup"` for
+§4.10, `"fw_update"` reserved for the firmware update. Unknown names are ignored. A host
+offers a function only if it is listed; older firmware answers its commands with
+`UNKNOWN_TYPE`.
 
 `temps` lists the temperature sensors in the order of `TEMPS.t`. Names are chosen by the
 firmware and are for display, except `"analog"`: that is the sensor at the analog front end,
@@ -401,7 +427,13 @@ malformed (`ProtocolError` in the codec) and handled the same way. `n_points = 0
 | 7 | `UNSUPPORTED` (technique/feature not available on this device) |
 | 8 | `HW_FAULT` |
 | 9 | `OVERTEMP` |
-| 10 | `CAL_INVALID` (reserved; never used to reject a measurement. The driver warns on connect if `INFO.cal.valid` is false) |
+| 10 | `CAL_INVALID` (never used to reject a measurement; `CAL_READ` without a calibration. The driver warns on connect if `INFO.cal.valid` is false) |
+| 11 | `BAD_SIGNATURE` (invalid signature, or unknown or revoked key; msg says which) |
+| 12 | `WRONG_DEVICE` (a calibration for another serial, hw_rev or variant) |
+| 13 | `FLASH_ERROR` (erasing, writing or verifying flash failed) |
+| 14 | `DOWNGRADE` (reserved for the firmware update) |
+| 15 | `BAD_STATE` (command out of order, e.g. a chunk without a begin or at the wrong offset) |
+| 16 | `CAL_WITHDRAWN` (the factory has withdrawn this calibration) |
 
 ### 4.8 Events (`EVENT.kind`)
 `range_change {"from": int, "to": int}`, `overload`, `compliance`, `cycle_start {"cycle": int}`,
@@ -438,6 +470,53 @@ Driver:
   a `RunHandle`, and an interrupt that arrives while the run is being started.
 - If sending a frame was interrupted, the next one is preceded by an extra `0x00`, so that an
   `ABORT` is not lost.
+
+### 4.10 Calibration backup and restore
+The factory signs every calibration; the device accepts only signed ones. A host can therefore
+save the calibration and write it back, for instance after flash corruption, but never create
+or change one. Firmware that supports this lists `"cal_backup"` in `INFO.features`.
+
+**Blob.** The calibration is transferred as one blob, at most 2032 bytes (one 2 KB flash page
+minus its header; typically 300–500 bytes):
+
+```
+blob = msgpack {"body": bin, "sig": bin(64)}
+body = msgpack {"format": int, "serial": str, "hw_rev": str, "variant": str,
+                "date": str, "due": str|nil, "temp_c": float|nil,
+                "counter": int, "key_id": int, "data": bin}
+sig  = Ed25519 over b"DENSTAT-CAL-v1" + body
+```
+
+`format` is the layout version of the body, `data` the coefficients, private to the firmware.
+`date`, `due` and `temp_c` mean the same as in `INFO.cal`. `counter` numbers the calibrations
+of a device; the device refuses a counter below the lowest it accepts, which the factory raises
+to withdraw a calibration. `key_id` names the key that signed it; the public keys are in the
+firmware. The host reads the fields for display, does not check the signature and never
+changes a blob. `INFO.cal.sha256` is the SHA-256 of the whole blob.
+
+**Backup.** `CAL_READ` returns at most 2048 bytes from `offset`, in `CAL_DATA`; `total` is the
+size of the blob and `sha256` its hash, in every reply. The host reads from 0 until it has
+`total` bytes and checks the hash. Without a calibration: `NACK CAL_INVALID`.
+
+**Restore.** `CAL_WRITE_BEGIN` with the size and SHA-256 of the blob, then `CAL_WRITE_CHUNK`s of
+at most 2048 bytes at consecutive offsets from 0, then `CAL_WRITE_END`.
+- `BEGIN` refuses a size above the slot with `OUT_OF_RANGE`. A `BEGIN` while a write is open
+  discards that write.
+- A `CHUNK` without `BEGIN` or at another offset gets `BAD_STATE`, one beyond `size`
+  `OUT_OF_RANGE`; both discard the write. The host starts again with `BEGIN`.
+- `END` checks in this order: all bytes received (`BAD_STATE`); SHA-256 (`BAD_PARAM`);
+  the blob decodes (`BAD_PARAM`); key known and signature valid (`BAD_SIGNATURE`); `serial`,
+  `hw_rev`, `variant` of this device (`WRONG_DEVICE`); `format` readable by this firmware
+  (`UNSUPPORTED`); counter not withdrawn (`CAL_WITHDRAWN`). The device then writes the
+  inactive one of two slots, verifies it and switches (`FLASH_ERROR`), so that power loss at any
+  moment leaves the old or the new calibration. Only then it replies `ACK {"cal": ...}`, with
+  `INFO.cal` of the new calibration, which is in use from then on.
+- After `END`, successful or not, no write is open. Restoring the active calibration succeeds.
+- A disconnect, or `heartbeat_s` without a frame while a write is open, discards the write.
+  The old calibration stays in use.
+
+All four commands are answered with `BUSY` while a run is active or the cell is on.
+A firmware update never erases the calibration.
 
 ---
 
@@ -649,6 +728,8 @@ class Device:                     # also a context manager (closes, cell off)
     def set_current(self, I: float, *, current_range: int, bandwidth="auto") -> None
     def read(self, n_avg: int = 1) -> Reading
     def temperatures(self) -> list[float]
+    def read_calibration(self) -> CalibrationBlob          # backup, §4.10
+    def write_calibration(self, cal: CalibrationBlob | bytes) -> Calibration  # restore
 
     def run(self, method: Method) -> Iterator[Chunk]       # load + run, yields as data arrives
     def run_blocking(self, method: Method, *, progress: Callable[[Chunk], None] | None = None) -> Result
@@ -821,6 +902,12 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   point or step, limited to `max_sample_rate` and to at most 0.1 s apart (real firmware:
   every ADC sample).
 - `INFO` returns the §4.4 example adapted to the chosen variant, `serial="SIM-0001"`.
+- Calibration (§4.10): `SimConfig(calibration=True, cal_min_counter=0)`. `True` is a
+  calibration for the simulated device, `False` none, a `bytes` blob is used unchecked.
+  The simulator accepts blobs signed with its test key (`key_id` 0x51), whose secret key is
+  public in `denstat.sim.calibration`; real devices never accept it.
+  `denstat.sim.make_calibration(...)` makes such blobs for tests. It accepts `format` 1 only
+  and counters from `cal_min_counter` on; the write to flash never fails.
 
 ---
 
@@ -873,6 +960,7 @@ pydenstat/
    generic `Method` path tested with a simulated extra technique.
 6. IO segments, trigger, mux; Ctrl+C/abort safety; thread safety.
 7. Docs, examples, PyPI release 0.1.0.
+8. Calibration backup and restore (§4.10) in driver and simulator.
 
 ---
 

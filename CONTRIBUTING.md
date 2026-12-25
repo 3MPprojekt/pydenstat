@@ -56,5 +56,5 @@ please open an issue to discuss a protocol change before you implement it.
 
 ## Licence
 
-pydenstat is licensed under the [MIT License](LICENSE). By contributing, you agree that your
-contribution is licensed under the same terms.
+pydenstat is licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE). By contributing,
+you agree that your contribution is licensed under the same terms.

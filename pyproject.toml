@@ -7,7 +7,7 @@ name = "pydenstat"
 dynamic = ["version"]
 description = "Python driver for the DenStat potentiostat/galvanostat"
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "3MP Projekt s.r.o." }, { name = "Denis Voltmann" }]

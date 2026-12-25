@@ -14,7 +14,7 @@ authors:
   - name: "3MP Projekt s.r.o."
 version: 0.2.0
 date-released: 2026-12-23
-license: MIT
+license-url: "https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/LICENSE"
 repository-code: "https://gitlab.com/3mpprojekt/pydenstat"
 keywords:
   - potentiostat

@@ -83,7 +83,7 @@
 
 ---
 
-Open-source (MIT) Python driver for the **DenStat** isolated potentiostat/galvanostat.
+Source-available ([MITNC-1.1](LICENSE)) Python driver for the **DenStat** isolated potentiostat/galvanostat.
 This document defines the hardware model, the USB protocol, the Python API and the
 built-in simulator. It is the single source of truth for both this driver and the
 device firmware.

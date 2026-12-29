@@ -1,11 +1,11 @@
 # Contributing to pydenstat
 
-Thank you for helping. Bug reports, questions and merge requests are welcome on
-[GitLab](https://gitlab.com/3mpprojekt/pydenstat).
+Thank you for helping. Bug reports, questions and pull requests are welcome on
+[GitHub](https://github.com/3MPprojekt/pydenstat).
 
 ## Reporting a problem
 
-Open an [issue](https://gitlab.com/3mpprojekt/pydenstat/-/issues) and include:
+Open an [issue](https://github.com/3MPprojekt/pydenstat/issues) and include:
 
 - the versions of pydenstat (`denstat.__version__`), Python and the operating system;
 - the firmware version and variant (`dev.info.fw_version`, `dev.info.variant`) if a device is
@@ -18,7 +18,7 @@ privately to the maintainers instead of in a public issue.
 ## Setting up
 
 ```sh
-git clone https://gitlab.com/3mpprojekt/pydenstat.git
+git clone https://github.com/3MPprojekt/pydenstat.git
 cd pydenstat
 python -m venv .venv
 # activate the environment, then:
@@ -28,7 +28,7 @@ pip install -e ".[dev]"
 Python 3.10 is the oldest supported version; please do not use newer features of the
 language or the standard library.
 
-## Before a merge request
+## Before a pull request
 
 ```sh
 ruff check . && ruff format --check .
@@ -36,7 +36,7 @@ mypy
 pytest
 ```
 
-All three must pass; the pipeline runs them on Python 3.10 to 3.14, and on Windows for the
+All three must pass; GitHub runs them on Python 3.10 to 3.14, and on Windows for the
 default branch. The tests use the built-in simulator and need no device. Tests marked
 `hardware` run only with a real DenStat with nothing but a dummy cell connected, when
 `DENSTAT_PORT` is set.
@@ -44,7 +44,7 @@ default branch. The tests use the built-in simulator and need no device. Tests m
 - Add tests for what you change; coverage must stay above 85 %.
 - Public functions and classes have docstrings in the NumPy style.
 - Note user-visible changes under *Unreleased* in [CHANGELOG.md](CHANGELOG.md).
-- Keep a merge request to one topic, with commit messages that say what changes, in the
+- Keep a pull request to one topic, with commit messages that say what changes, in the
   imperative ("Add …", "Fix …").
 
 ## Protocol changes

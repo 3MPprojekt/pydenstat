@@ -28,9 +28,9 @@ classifiers = [
 dependencies = ["pyserial>=3.5", "numpy>=1.23", "msgpack>=1.0.5"]
 
 [project.urls]
-Repository = "https://gitlab.com/3mpprojekt/pydenstat"
-Issues = "https://gitlab.com/3mpprojekt/pydenstat/-/issues"
-Changelog = "https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CHANGELOG.md"
+Repository = "https://github.com/3MPprojekt/pydenstat"
+Issues = "https://github.com/3MPprojekt/pydenstat/issues"
+Changelog = "https://github.com/3MPprojekt/pydenstat/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]

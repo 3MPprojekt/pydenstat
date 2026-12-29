@@ -152,7 +152,7 @@ with denstat.connect(simulate=True) as dev:
 
 Segments: `hold`, `ramp`, `pulse_train`, `square_train`, `ocp`, `set_range`, `set_io` and
 `wait_trigger`. To turn a waveform into a reusable technique, see
-[examples/custom_recipe.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_recipe.py).
+[examples/custom_recipe.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/custom_recipe.py).
 
 ## Auxiliary I/O
 
@@ -229,24 +229,24 @@ the simulator are made with `denstat.sim.make_firmware()`.
 
 | File | Content |
 |---|---|
-| [cv.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/cv.py) | cyclic voltammetry, saving |
-| [eis.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/eis.py) | impedance spectrum with live output |
-| [ca_steps.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/ca_steps.py) | potential steps with live output |
-| [io_trigger.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/io_trigger.py) | trigger and digital output |
-| [mux_loop.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/mux_loop.py) | all channels of a multiplexer |
-| [custom_sequence.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_sequence.py) | own waveform with a current limit |
-| [custom_recipe.py](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/examples/custom_recipe.py) | own technique |
+| [cv.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/cv.py) | cyclic voltammetry, saving |
+| [eis.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/eis.py) | impedance spectrum with live output |
+| [ca_steps.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/ca_steps.py) | potential steps with live output |
+| [io_trigger.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/io_trigger.py) | trigger and digital output |
+| [mux_loop.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/mux_loop.py) | all channels of a multiplexer |
+| [custom_sequence.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/custom_sequence.py) | own waveform with a current limit |
+| [custom_recipe.py](https://github.com/3MPprojekt/pydenstat/blob/main/examples/custom_recipe.py) | own technique |
 
 They use the simulator unless the environment variable `DENSTAT_PORT` names a port.
 
 ## Citing
 
-If you use pydenstat in published work, please cite it; GitLab shows the reference from
-[CITATION.cff](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CITATION.cff).
+If you use pydenstat in published work, please cite it; GitHub shows the reference from
+[CITATION.cff](https://github.com/3MPprojekt/pydenstat/blob/main/CITATION.cff).
 
 ## Development
 
-See [CONTRIBUTING.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CONTRIBUTING.md) for how to report problems and
+See [CONTRIBUTING.md](https://github.com/3MPprojekt/pydenstat/blob/main/CONTRIBUTING.md) for how to report problems and
 submit changes.
 
 ```sh
@@ -261,16 +261,17 @@ pytest
 ### Releasing
 
 1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit
-   with the message `Release 0.1.0`. The default branch runs no pipeline for such a commit.
-2. Push a tag with the same version, e.g. `v0.1.0`; its pipeline tests the commit.
-3. When the pipeline has passed, start its manual job `publish`.
+   with the message `Release 0.1.0`.
+2. Push a tag with the same version, e.g. `v0.1.0`; its workflow run tests the commit.
+3. When the tests have passed, approve the job `publish` in that run.
 
-This needs a one-time setup on PyPI: add the GitLab project as a
-[trusted publisher](https://docs.pypi.org/trusted-publishers/) with the pipeline file
-`.gitlab-ci.yml` and the environment `pypi`. In GitLab, protect the tags `v*`.
+This needs a one-time setup. On PyPI, add the GitHub repository as a
+[trusted publisher](https://docs.pypi.org/trusted-publishers/) with the workflow `ci.yml` and
+the environment `pypi`. On GitHub, create the environment `pypi` with required reviewers
+(without them, a tag is published with no approval) and protect the tags `v*` with a ruleset.
 
 ### Hardware tests
 
 With a device and nothing but a dummy cell connected, set `DENSTAT_PORT` to run the hardware
-tests too. [SPEC.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/SPEC.md) describes the protocol and the design; changes are listed in
-[CHANGELOG.md](https://gitlab.com/3mpprojekt/pydenstat/-/blob/main/CHANGELOG.md).
+tests too. [SPEC.md](https://github.com/3MPprojekt/pydenstat/blob/main/SPEC.md) describes the protocol and the design; changes are listed in
+[CHANGELOG.md](https://github.com/3MPprojekt/pydenstat/blob/main/CHANGELOG.md).

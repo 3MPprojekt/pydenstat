@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-29)
 
 - The license is now MITNC-1.1, see `LICENSE`. Versions up to 0.2.0 stay under the MIT License.
 - The project has moved to GitHub, and its documentation is at

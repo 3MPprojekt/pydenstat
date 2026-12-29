@@ -5,7 +5,7 @@ potentiostat/galvanostat. Bug reports, new recipes, docs and fixes are all welco
 
 ## Where to start
 
-- **Questions** ("how do I run DPV?"): open a [Discussion](../../discussions), not an issue.
+- **Questions** ("how do I run DPV?"): open a [Discussion](https://github.com/3MPprojekt/pydenstat/discussions), not an issue.
 - **Bugs**: open an issue with the bug report template and a short script that reproduces it.
 - **New techniques**: open a feature request first, so we can agree on the approach.
   Most techniques fit as a recipe built from `SEQUENCE` segments.

@@ -1,0 +1,77 @@
+name: Bug report
+description: Something in pydenstat doesn't work as documented.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please fill in as much as you can; a short script
+        that reproduces the problem helps most.
+        **Questions about usage belong in Discussions, not here.**
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal code to reproduce
+      description: The smallest script that shows the problem. Use `simulate=True` if it also happens there.
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Error message or log
+      description: Full traceback, or log output with `logging.basicConfig(level=logging.DEBUG)`.
+      render: text
+
+  - type: dropdown
+    id: target
+    attributes:
+      label: Hardware or simulator?
+      options:
+        - Real DenStat hardware
+        - Simulator (simulate=True)
+        - Both
+    validations:
+      required: true
+
+  - type: input
+    id: pydenstat-version
+    attributes:
+      label: pydenstat version
+      description: "`python -c \"import denstat; print(denstat.__version__)\"`"
+    validations:
+      required: true
+
+  - type: textarea
+    id: device-info
+    attributes:
+      label: Device info (hardware only)
+      description: "Output of `dev.info` (model, variant HR/LR/WR, serial, firmware version)."
+      render: text
+
+  - type: input
+    id: python
+    attributes:
+      label: Python version and OS
+      placeholder: "Python 3.12.4, Windows 11"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and discussions.
+          required: true
+        - label: I'm using the latest pydenstat release.

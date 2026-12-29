@@ -1,0 +1,51 @@
+name: Feature or technique request
+description: Suggest a new technique, recipe or driver feature.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Many techniques can already be built from SEQUENCE segments or a custom recipe
+        (`register_recipe`). Please check the docs first; if it's close, say what's missing.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Type of request
+      options:
+        - New technique or recipe
+        - Analysis or data export
+        - Driver API or usability
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like?
+      description: Describe the technique or feature. For a technique, give the waveform and the parameters you set.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Your use case
+      description: What are you measuring, and why do you need this?
+    validations:
+      required: true
+
+  - type: textarea
+    id: refs
+    attributes:
+      label: References
+      description: Papers, other instruments' manuals or method descriptions, if any.
+
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I'd be willing to help implement or test this.

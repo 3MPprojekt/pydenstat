@@ -1,6 +1,6 @@
 # Contributing to pydenstat
 
-Thanks for helping improve pydenstat, the open-source Python driver for the DenStat
+Thanks for helping improve pydenstat, the source-available Python driver for the DenStat
 potentiostat/galvanostat. Bug reports, new recipes, docs and fixes are all welcome.
 
 ## Where to start
@@ -42,10 +42,10 @@ mypy
 pytest
 ```
 
-All three must pass; GitHub runs them on Python 3.10 to 3.14, and on Windows for the
-default branch. The tests use the built-in simulator and need no device. Tests marked
-`hardware` run only with a real DenStat with nothing but a dummy cell connected, when
-`DENSTAT_PORT` is set.
+All three must pass; GitHub runs them on Linux with Python 3.10 to 3.14, and on Windows
+and macOS with the oldest and the newest. The tests use the built-in simulator and need no
+device. Tests marked `hardware` run only with a real DenStat with nothing but a dummy cell
+connected, when `DENSTAT_PORT` is set.
 
 - Add tests for what you change; coverage must stay above 85 %.
 - Public functions and classes have docstrings in the NumPy style.
@@ -63,8 +63,8 @@ default branch. The tests use the built-in simulator and need no device. Tests m
 - Keep dependencies minimal (pyserial, numpy, msgpack). Discuss new ones in an issue first.
 - Safety: any exception or interrupt during a run must abort the run and turn the cell off.
 - NumPy-style docstrings for public functions.
-- Vendor message types 0xE0–0xFF (calibration write, firmware update) are not part of
-  this driver. Pull requests that add them will not be accepted.
+- Factory commands (message types 0xE0–0xFF) are not part of this driver. Pull requests that
+  add them will not be accepted.
 
 ## Commits and sign-off
 

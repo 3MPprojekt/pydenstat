@@ -268,13 +268,15 @@ see it locally: `pip install -e ".[docs]"`, then `mkdocs serve`.
 
 1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit
    with the message `Release 0.1.0`.
-2. Push a tag with the same version, e.g. `v0.1.0`; its workflow run tests the commit.
-3. When the tests have passed, approve the job `publish` in that run.
+2. Push a tag with the same version, e.g. `v0.1.0`. Its workflow run tests the commit, builds
+   the packages and creates the GitHub release with them and the section of `CHANGELOG.md`.
+3. Approve the job `publish` in that run to upload the packages to PyPI.
 
 This needs a one-time setup. On PyPI, add the GitHub repository as a
-[trusted publisher](https://docs.pypi.org/trusted-publishers/) with the workflow `ci.yml` and
-the environment `pypi`. On GitHub, create the environment `pypi` with required reviewers
-(without them, a tag is published with no approval) and protect the tags `v*` with a ruleset.
+[trusted publisher](https://docs.pypi.org/trusted-publishers/) with the workflow
+`release.yml` and the environment `pypi`. On GitHub, create the environment `pypi` with
+required reviewers (without them, a tag is published with no approval) and protect the tags
+`v*` with a ruleset.
 
 ### Hardware tests
 

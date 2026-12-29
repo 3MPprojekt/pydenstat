@@ -14,6 +14,8 @@ from denstat.sim.io import AuxIO
 
 _log = logging.getLogger("denstat")
 
+_HOST_GRACE = 1.0  # s, pause for a silent host to show that it is alive
+
 
 class Interrupted(Exception):
     """The run was ended from outside; the message is the ``DONE`` reason."""
@@ -161,7 +163,21 @@ class SimRun(ABC):
         if self._interrupt is not None:
             raise Interrupted(self._interrupt)
         if not self._link_alive():
-            raise Interrupted("disconnected")
+            self._wait_for_host()
+
+    def _wait_for_host(self) -> None:
+        """Pause for a silent host, and end the run if it stays silent.
+
+        The run shares Python's interpreter lock with the host. Computing as fast as
+        possible, it can keep the threads of the host from running for seconds.
+        """
+        deadline = time.monotonic() + _HOST_GRACE
+        while not self._link_alive():
+            if time.monotonic() >= deadline:
+                raise Interrupted("disconnected")
+            self._wake.wait(0.01)
+            if self._interrupt is not None:
+                raise Interrupted(self._interrupt)
 
     def _pace(self) -> None:
         """Wait until the simulated time is due."""

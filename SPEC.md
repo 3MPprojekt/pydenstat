@@ -984,7 +984,8 @@ denstat.SimConfig(variant="HR", cell=denstat.sim.Randles(Rs=100, Rct=1e3, Cdl=1e
   `SimConfig(heartbeat_s=3.0)` sets it for tests. Because the simulator runs in the
   host's process, a run counts the host's silence only while the run itself was being
   scheduled: after a pause of the run thread longer than `heartbeat_s/2` (the whole
-  process stalled), the timeout starts again.
+  process stalled), the timeout starts again. As a run can also crowd out the host's
+  threads, it pauses for up to 1 s at the timeout and goes on if a frame arrives.
 - The simulator implements the **native** techniques only (`SEQUENCE` with all segment
   kinds, loops, sampling modes and stop conditions; `EIS`) — exactly like the firmware.
   Recipes are never special-cased in the simulator. This guarantees recipes are tested

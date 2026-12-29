@@ -376,7 +376,7 @@ def test_silent_host_ends_the_run() -> None:
     dev = Device(transport, timeout=0.5)
     handle = dev.start(ENDLESS)
     transport.muted = True
-    assert handle.result(timeout=2).reason == "disconnected"
+    assert handle.result(timeout=10).reason == "disconnected"
     assert not transport.device.cell_on
     transport.muted = False
     dev.close()
@@ -424,8 +424,26 @@ def test_a_stalled_process_does_not_count_as_a_silent_host() -> None:
     for _ in range(4):  # now the host really is silent
         now[0] += 1.0
         time.sleep(0.05)
-    assert wait_for(lambda: sim._run is None)
+    assert wait_for(lambda: sim._run is None, timeout=10)
     assert b"disconnected" in sent[-1]
+
+
+def test_a_crowded_out_host_can_still_answer() -> None:
+    """A run that computes without a break must not take the host for silent."""
+    now = [0.0]
+    sent: list[bytes] = []
+    sim = SimDevice(quiet(), sent.append, clock=lambda: now[0], backlog=lambda: 10**6)
+    with denstat.connect(simulate=True) as dev:
+        payload = Sequence([hold(0, 100)]).to_payload(dev.info)
+    sim.receive(encode_message(MsgType.METHOD_LOAD, 1, payload))
+    sim.receive(encode_message(MsgType.RUN, 2, {"method_id": 1}))
+    for _ in range(4):
+        now[0] += 1.0
+        time.sleep(0.05)
+    sim.receive(encode_message(MsgType.PING, 3))  # late, but the host is there
+    time.sleep(1.5)  # longer than the run waits
+    assert sim._run is not None
+    sim.disconnect()
 
 
 def test_unplugging_during_a_run_keeps_the_data() -> None:

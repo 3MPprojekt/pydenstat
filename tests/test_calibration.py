@@ -150,17 +150,18 @@ def test_garbage_is_refused_before_sending(dev: denstat.Device) -> None:
         dev.write_calibration(b"not a calibration")
 
 
-def test_busy_while_the_cell_is_on_or_a_run_is_active(dev: denstat.Device) -> None:
-    dev.cell(True)
-    with pytest.raises(denstat.BusyError, match="cell is on"):
-        dev.read_calibration()
-    with pytest.raises(denstat.BusyError):
-        dev.write_calibration(make_calibration())
-    dev.cell(False)
-    run = dev.start(denstat.OCP(t_run=60.0))
-    with pytest.raises(denstat.BusyError, match="method"):
-        dev.read_calibration()
-    run.abort()
+def test_busy_while_the_cell_is_on_or_a_run_is_active() -> None:
+    with denstat.connect(simulate=SimConfig(speed=1)) as dev:  # the run must not end early
+        dev.cell(True)
+        with pytest.raises(denstat.BusyError, match="cell is on"):
+            dev.read_calibration()
+        with pytest.raises(denstat.BusyError):
+            dev.write_calibration(make_calibration())
+        dev.cell(False)
+        run = dev.start(denstat.OCP(t_run=60.0))
+        with pytest.raises(denstat.BusyError, match="method"):
+            dev.read_calibration()
+        run.abort()
 
 
 def test_device_without_calibration() -> None:

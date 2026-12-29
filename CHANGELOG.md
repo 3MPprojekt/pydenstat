@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The license is now MITNC-1.1, see `LICENSE`. Versions up to 0.2.0 stay under the MIT License.
+- The project has moved to GitHub, and its documentation is at
+  https://3mpprojekt.github.io/pydenstat/.
+- Simulator: with `speed=0`, a run could end as "disconnected" on a slow computer, because it
+  kept the host's heartbeat from being sent.
+
 ## 0.2.0 (2026-12-23)
 
 - Firmware update: `Device.enter_loader()`, `connect_loader()` and `Loader` with `check()`,

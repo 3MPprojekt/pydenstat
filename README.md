@@ -258,6 +258,12 @@ mypy
 pytest
 ```
 
+### Website
+
+[3mpprojekt.github.io/pydenstat](https://3mpprojekt.github.io/pydenstat/) is made from this
+file, the other Markdown files and the examples, and is updated with every push to `main`. To
+see it locally: `pip install -e ".[docs]"`, then `mkdocs serve`.
+
 ### Releasing
 
 1. Set the version in `src/denstat/__init__.py` and the date in `CHANGELOG.md`, and commit

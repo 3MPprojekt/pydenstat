@@ -10,3 +10,4 @@ coverage.xml
 .ruff_cache/
 .cache/
 junit.xml
+site/

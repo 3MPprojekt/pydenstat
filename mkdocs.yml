@@ -1,0 +1,58 @@
+# The website, built and published by .github/workflows/docs.yml.
+# tools/docs_hooks.py takes the pages from README.md, SPEC.md etc., so that nothing is written
+# twice. Further pages can be put into docs/ and added to `nav`.
+#   pip install -e ".[docs]" && mkdocs serve
+site_name: pydenstat
+site_description: Python driver for the DenStat potentiostat/galvanostat
+site_url: https://3mpprojekt.github.io/pydenstat/
+repo_url: https://github.com/3MPprojekt/pydenstat
+repo_name: 3MPprojekt/pydenstat
+edit_uri: ""
+copyright: Copyright &copy; 2026 3MP Projekt s.r.o. &amp; Denis Voltmann
+strict: true
+
+nav:
+  - Guide: index.md
+  - Examples: examples.md
+  - Specification: specification.md
+  - Changelog: changelog.md
+  - Contributing: contributing.md
+  - License: license.md
+
+theme:
+  name: material
+  font: false # those of the system, nothing from Google
+  logo: img/logo.png
+  favicon: img/logo.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: { icon: material/weather-night, name: Dark theme }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: { icon: material/weather-sunny, name: Light theme }
+  features:
+    - navigation.tabs
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+    - toc.follow
+
+plugins:
+  - search
+
+hooks:
+  - tools/docs_hooks.py
+
+validation:
+  links:
+    anchors: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true

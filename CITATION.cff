@@ -11,7 +11,7 @@ authors:
   - given-names: Denis
     family-names: Voltmann
     orcid: "https://orcid.org/0009-0003-9083-6556"
-  - name: "3MP Projekt s.r.o."
+  - name: "3MP projekt, s.r.o."
 version: 0.3.0
 date-released: 2026-12-29
 license-url: "https://github.com/3MPprojekt/pydenstat/blob/main/LICENSE"

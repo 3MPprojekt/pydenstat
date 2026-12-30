@@ -8,7 +8,7 @@ site_url: https://3mpprojekt.github.io/pydenstat/
 repo_url: https://github.com/3MPprojekt/pydenstat
 repo_name: 3MPprojekt/pydenstat
 edit_uri: ""
-copyright: Copyright &copy; 2026 3MP Projekt s.r.o. &amp; Denis Voltmann
+copyright: Copyright &copy; 2026 3MP projekt, s.r.o. &amp; Denis Voltmann
 strict: true
 
 nav:
